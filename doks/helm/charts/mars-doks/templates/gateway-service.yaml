@@ -1,3 +1,4 @@
+{{- $preconnect := .Values.gatewayPreconnect | default dict -}}
 apiVersion: v1
 kind: Service
 metadata:
@@ -14,3 +15,8 @@ spec:
     - name: http
       port: 8100
       targetPort: 8100
+    {{- if $preconnect.enabled }}
+    - name: prepare
+      port: {{ $preconnect.port | default 8101 }}
+      targetPort: prepare
+    {{- end }}

@@ -93,6 +93,19 @@ database:
 secrets:
   existingSecret: ""
 
+# Optional gateway preconnect (docs/GATEWAY_PRECONNECT.md). Off by default; the
+# rendered manifests are unchanged while off. When on, the gateway also serves
+# a cluster-internal prepare listener on `port`, exposed only as the `prepare`
+# port of the gateway ClusterIP Service (never routed by the Ingress). Requires
+# replicaCount.gateway == 1: prepared sockets live in one gateway process and
+# this chart provides no prepare-to-owner routing for multiple replicas.
+gatewayPreconnect:
+  enabled: false
+  port: 8101
+  # Dedicated Secret with only the key `prepare_token` (>= 32 chars, never a
+  # copy of any MARS credential). Must differ from secrets.existingSecret.
+  existingSecret: ""
+
 ingress:
   className: ""
   annotations: {}

@@ -50,6 +50,13 @@ container name before emitting any manifests. For an installation that
 overrides those names, configure `MARS_POSTRENDER_DEPLOYMENT` and
 `MARS_POSTRENDER_CONTAINER` explicitly.
 
+## Optional gateway preconnect
+
+Off by default. To enable it on a single gateway replica, see
+[docs/GATEWAY_PRECONNECT.md](../../docs/GATEWAY_PRECONNECT.md): the chart's
+`gatewayPreconnect` values, the post-renderer's optional
+`MARS_GATEWAY_PREPARE_SECRET`, and the three app env entries.
+
 ## Scope rule for `openhands-mars.values.yaml`
 
 `helm/values/openhands-mars.values.yaml` adds only what MARS itself

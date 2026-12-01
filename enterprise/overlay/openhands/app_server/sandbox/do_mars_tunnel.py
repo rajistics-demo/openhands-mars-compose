@@ -19,6 +19,80 @@ from openhands.app_server.sandbox.do_mars_diagnostics import (
 )
 
 DEFAULT_TUNNEL_TIMEOUT_SECONDS = 30.0
+# Prepared sockets only: a dead provider peer must not stall the close
+# handshake, which would delay the caller's fresh-tunnel fallback.
+PREPARED_WS_CLOSE_TIMEOUT_SECONDS = 0.2
+_PREPARED_CLOSE_BOUND_SECONDS = 0.3
+
+
+@dataclass
+class PreparedWebSocket:
+    """An already-open provider WebSocket and the client session that owns it.
+
+    Owned by exactly one holder at a time; ``aclose`` is idempotent.
+    """
+
+    ws: aiohttp.ClientWebSocketResponse
+    session: aiohttp.ClientSession
+
+    async def aclose(self) -> None:
+        try:
+            with suppress(Exception):
+                await asyncio.wait_for(self.ws.close(), _PREPARED_CLOSE_BOUND_SECONDS)
+        finally:
+            with suppress(Exception):
+                await self.session.close()
+
+
+def _dial(
+    session: aiohttp.ClientSession,
+    websocket_url: str,
+    token: str,
+    **options,
+):
+    return session.ws_connect(
+        websocket_url,
+        headers={'Authorization': f'Bearer {token}'},
+        max_msg_size=16 * 1024 * 1024,
+        autoclose=True,
+        autoping=True,
+        **options,
+    )
+
+
+async def open_prepared_websocket(websocket_url: str, token: str) -> PreparedWebSocket:
+    """Dial exactly as ``tcp_forward`` does, but hand the open socket to the caller."""
+    session = aiohttp.ClientSession(
+        timeout=aiohttp.ClientTimeout(total=None, connect=20)
+    )
+    try:
+        ws = await _dial(
+            session,
+            websocket_url,
+            token,
+            timeout=aiohttp.ClientWSTimeout(ws_close=PREPARED_WS_CLOSE_TIMEOUT_SECONDS),
+        )
+    except BaseException:
+        await session.close()
+        raise
+    return PreparedWebSocket(ws, session)
+
+
+@asynccontextmanager
+async def _websocket(
+    upstream: aiohttp.ClientSession,
+    websocket_url: str,
+    token: str,
+    prepared: PreparedWebSocket | None,
+) -> AsyncIterator[aiohttp.ClientWebSocketResponse]:
+    if prepared is not None:
+        try:
+            yield prepared.ws
+        finally:
+            await prepared.aclose()
+        return
+    async with _dial(upstream, websocket_url, token) as ws:
+        yield ws
 
 
 @dataclass
@@ -29,11 +103,18 @@ class TunnelHttpResponse:
 
 
 @asynccontextmanager
-async def tcp_forward(websocket_url: str, token: str) -> AsyncIterator[str]:
+async def tcp_forward(
+    websocket_url: str,
+    token: str,
+    *,
+    prepared: PreparedWebSocket | None = None,
+) -> AsyncIterator[str]:
     """Expose a loopback endpoint for exactly one TCP connection.
 
     The listener stops accepting after the first client, so each forward is
-    one local TCP connection to one provider WebSocket.
+    one local TCP connection to one provider WebSocket. ``prepared`` replaces
+    the dial with an already-open socket; this forward then owns it and closes
+    it on every exit path, including when no client ever connects.
     """
     tasks: set[asyncio.Task] = set()
     accepted: list[asyncio.Task] = []
@@ -56,13 +137,7 @@ async def tcp_forward(websocket_url: str, token: str) -> AsyncIterator[str]:
             tasks.add(task)
             phase = 'handshake'
             try:
-                async with upstream.ws_connect(
-                    websocket_url,
-                    headers={'Authorization': f'Bearer {token}'},
-                    max_msg_size=16 * 1024 * 1024,
-                    autoclose=True,
-                    autoping=True,
-                ) as ws:
+                async with _websocket(upstream, websocket_url, token, prepared) as ws:
                     phase = 'stream'
 
                     async def send():
@@ -136,6 +211,8 @@ async def tcp_forward(websocket_url: str, token: str) -> AsyncIterator[str]:
                 task.cancel()
             await asyncio.gather(*active, return_exceptions=True)
             await server.wait_closed()
+            if prepared is not None:
+                await prepared.aclose()
 
 
 async def tunnel_http_request(

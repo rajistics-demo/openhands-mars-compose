@@ -122,3 +122,19 @@ mars_team_token / mars_session_signing_key / mars_init_api_key.
   mountPath: /run/mars-secrets
   readOnly: true
 {{- end -}}
+
+{{- define "mars-doks.preconnectGuard" -}}
+{{- $port := int (.Values.gatewayPreconnect.port | default 8101) -}}
+{{- if or (lt $port 1024) (gt $port 65535) (eq $port 8100) -}}
+{{- fail "gatewayPreconnect.port must be between 1024 and 65535 and differ from the public port 8100" -}}
+{{- end -}}
+{{- if ne (int (.Values.replicaCount.gateway | default 1)) 1 -}}
+{{- fail "gatewayPreconnect.enabled requires replicaCount.gateway: 1 (no multi-replica prepare-to-owner routing; see docs/GATEWAY_PRECONNECT.md)" -}}
+{{- end -}}
+{{- if not .Values.gatewayPreconnect.existingSecret -}}
+{{- fail "gatewayPreconnect.existingSecret is required when gatewayPreconnect.enabled" -}}
+{{- end -}}
+{{- if eq .Values.gatewayPreconnect.existingSecret .Values.secrets.existingSecret -}}
+{{- fail "gatewayPreconnect.existingSecret must be a dedicated Secret, not secrets.existingSecret" -}}
+{{- end -}}
+{{- end -}}

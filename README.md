@@ -12,6 +12,7 @@ The evaluated integration passed **1, 5 and 10 concurrent native jobs**, includi
 - The opt-in [warm pool](docs/INSTALL.md#warm-pool) keeps a bounded inventory of hot and paused MARS VMs for one Sandbox Spec.
 - The opt-in [Canvas pilot](docs/CANVAS.md) adds Pause to eligible MARS conversations and supports an authenticated live preview when users reopen the same conversation.
 - The runtime gateway carries HTTP and WebSocket traffic to Agent Server inside the VM through DO's authenticated port-forward. The VM has no public inbound service URL.
+- [Gateway preconnect](docs/GATEWAY_PRECONNECT.md) lets a single gateway replica prepare the authenticated health-check tunnel during warm startup. It is off by default and available for Docker Compose and [Helm](doks/docs/HELM.md).
 - The VM calls back to Enterprise over HTTPS. Automation keeps run status and completion outcomes in its database, so the native history survives VM cleanup.
 - Docker Compose hosts the control plane. MARS provides the job's CPU, memory and workspace. An existing LLM gateway/provider remains a separate part of your model configuration. Allow its resolved hostname through MARS egress using `MARS_LLM_EGRESS_HOSTS`; see the installation guide.
 
@@ -28,6 +29,23 @@ flowchart LR
 ```
 
 [Architecture and five integration seams](docs/INTEGRATION_SEAMS.md) explains how this follows the earlier E2B provider pattern and where MARS requires different behavior.
+
+## Warm-start latency
+
+| Benchmark | Claim | Ready | Exec |
+|---|---:|---:|---:|
+| Original OpenHands | 2.43 s | 3.60 s | 0.78 s |
+| DigitalOcean shim (original reported benchmark) | 1.06 s | 1.32 s | 2.15 s |
+| **Optimized OpenHands (latest)** | **1.34 s** | **1.47 s** | **0.77 s** |
+
+**Claim** ends when the create API returns. **Ready** measures from create to a
+successful authenticated health check. **Exec** is one test command round-trip
+after the sandbox is ready.
+
+The OpenHands rows are medians from warm-pool tests on EKS. DigitalOcean
+measured its shim in a separate environment. The latest OpenHands numbers
+come from a combined experiment with gateway preconnect and app-side
+optimizations, including the optional single init request.
 
 ## Sandbox Spec compatibility
 

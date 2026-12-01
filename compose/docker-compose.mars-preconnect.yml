@@ -1,0 +1,40 @@
+# Optional gateway preconnect (docs/GATEWAY_PRECONNECT.md), single gateway only.
+# Use as an extra -f after docker-compose.mars.yml; without it nothing changes.
+# Needs ${MARS_SECRETS_DIR}/gateway_prepare_token: a fresh random value of at
+# least 32 characters that is not a copy of any other MARS credential.
+x-preconnect-app-env: &preconnect-app-env
+  DO_MARS_GATEWAY_PRECONNECT: 'true'
+  DO_MARS_GATEWAY_PREPARE_URL: http://mars-gateway:8101
+  DO_MARS_GATEWAY_PREPARE_TOKEN_FILE: /run/secrets/mars_gateway_prepare_token
+
+services:
+  app:
+    environment: *preconnect-app-env
+    secrets:
+      - mars_gateway_prepare_token
+  worker:
+    environment: *preconnect-app-env
+    secrets:
+      - mars_gateway_prepare_token
+  mars-gateway:
+    # Same public listener (no access log, proxy headers) plus the prepare
+    # listener on 8101, which stays on the Compose network and is never published.
+    command:
+      - python
+      - -m
+      - openhands.app_server.sandbox.do_mars_gateway_server
+      - --port
+      - '8100'
+      - --prepare-port
+      - '8101'
+    environment:
+      DO_MARS_GATEWAY_PRECONNECT: 'true'
+      DO_MARS_GATEWAY_PREPARE_TOKEN_FILE: /run/secrets/mars_gateway_prepare_token
+    secrets:
+      - mars_gateway_prepare_token
+    expose:
+      - '8101'
+
+secrets:
+  mars_gateway_prepare_token:
+    file: ${MARS_SECRETS_DIR:?set MARS_SECRETS_DIR}/gateway_prepare_token

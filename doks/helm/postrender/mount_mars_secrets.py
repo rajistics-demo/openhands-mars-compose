@@ -9,6 +9,14 @@ import yaml
 MOUNT = {'name': 'mars-secrets', 'mountPath': '/run/mars-secrets', 'readOnly': True}
 KEYS = ('mars_team_token', 'mars_session_signing_key', 'mars_init_api_key')
 TEAM_TOKEN_ENV = 'DO_MARS_TEAM_TOKEN_FILE'
+# Optional gateway preconnect (docs/GATEWAY_PRECONNECT.md): a dedicated Secret
+# holding only the prepare token, never a key of the MARS Secret above.
+PREPARE_MOUNT = {
+    'name': 'mars-gateway-prepare',
+    'mountPath': '/run/mars-gateway-prepare',
+    'readOnly': True,
+}
+PREPARE_KEY = 'prepare_token'
 PROVIDER_ENV = {
     'OH_SANDBOX_KIND': 'openhands.app_server.sandbox.do_mars_sandbox_service.DoMarsSandboxServiceInjector',
     'OH_SANDBOX_SPEC_KIND': 'openhands.app_server.sandbox.do_mars_spec_service.DoMarsSpecServiceInjector',
@@ -46,6 +54,9 @@ def main() -> None:
     secret_name = os.environ.get('MARS_SECRET_NAME')
     if not secret_name:
         raise SystemExit('mount_mars_secrets: set MARS_SECRET_NAME to the existing Kubernetes Secret.')
+    prepare_secret = os.environ.get('MARS_GATEWAY_PREPARE_SECRET')
+    if prepare_secret == secret_name:
+        raise SystemExit('mount_mars_secrets: MARS_GATEWAY_PREPARE_SECRET must be a dedicated Secret.')
     deployment_name = os.environ.get('MARS_POSTRENDER_DEPLOYMENT', 'openhands')
     container_name = os.environ.get('MARS_POSTRENDER_CONTAINER', 'openhands')
     docs = list(yaml.safe_load_all(sys.stdin))
@@ -68,6 +79,14 @@ def main() -> None:
             'items': [{'key': key, 'path': key} for key in KEYS],
         },
     }
+    prepare_volume = prepare_secret and {
+        'name': PREPARE_MOUNT['name'],
+        'secret': {
+            'secretName': prepare_secret,
+            'defaultMode': 0o440,
+            'items': [{'key': PREPARE_KEY, 'path': PREPARE_KEY}],
+        },
+    }
     for doc in docs:
         if (
             not isinstance(doc, dict)
@@ -81,8 +100,12 @@ def main() -> None:
         ]
         if matching:
             add_named(spec, 'volumes', volume)
+            if prepare_volume:
+                add_named(spec, 'volumes', prepare_volume)
             for container in matching:
                 add_named(container, 'volumeMounts', MOUNT)
+                if prepare_volume:
+                    add_named(container, 'volumeMounts', PREPARE_MOUNT)
                 container['env'] = [
                     entry for entry in container['env'] if entry['name'] not in PROVIDER_ENV
                 ] + [{'name': name, 'value': value} for name, value in PROVIDER_ENV.items()]

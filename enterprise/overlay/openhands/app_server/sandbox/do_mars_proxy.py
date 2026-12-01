@@ -9,6 +9,7 @@ Run uvicorn with access logs disabled because legacy WS query keys are secrets.
 import asyncio
 import hmac
 import json
+import logging
 import os
 from dataclasses import dataclass
 from urllib.parse import parse_qsl, unquote, urlencode
@@ -16,7 +17,7 @@ from urllib.parse import parse_qsl, unquote, urlencode
 import aiohttp
 from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sqlalchemy import select
 from starlette.applications import Starlette
 from starlette.background import BackgroundTask
@@ -39,8 +40,20 @@ from openhands.app_server.sandbox.do_mars_preview import (
     preview_origin,
     valid_preview_cookie,
 )
+from openhands.app_server.sandbox.do_mars_preconnect import (
+    PREPARE_TOKEN_HEADER,
+    PreparedSlots,
+    log_prepare_outcome,
+    preconnect_enabled,
+    read_prepare_token,
+    valid_prepare_token,
+)
 from openhands.app_server.sandbox.do_mars_secrets import read_secret
-from openhands.app_server.sandbox.do_mars_tunnel import tcp_forward
+from openhands.app_server.sandbox.do_mars_tunnel import (
+    PreparedWebSocket,
+    open_prepared_websocket,
+    tcp_forward,
+)
 from openhands.app_server.sandbox.sandbox_store import (
     LifecycleState,
     StoredSandbox,
@@ -176,6 +189,16 @@ def _tunnel_url(row: GatewayRow, port: int = 8000) -> str:
     return DoMarsClient.port_forward_url(row.provider_resource_id, port)
 
 
+# Optional preconnect (do_mars_preconnect.py). Read once; nothing is read and
+# no slot table exists unless DO_MARS_GATEWAY_PRECONNECT=true.
+_PRECONNECT = preconnect_enabled()
+_PREPARE_TOKEN = read_prepare_token() if _PRECONNECT else ''
+_SLOTS = PreparedSlots(open_prepared_websocket) if _PRECONNECT else None
+# Bounds only the wait for response headers over a prepared socket, so a
+# stale one leaves time for the fresh-tunnel fallback to dial.
+_PREPARED_ALIVE_RESPONSE_TIMEOUT_SECONDS = 0.5
+
+
 @app.get('/alive')
 async def alive():
     return {'status': 'ok'}
@@ -188,7 +211,46 @@ async def alive():
 async def proxy_http(request: Request, sandbox_id: str, port: int, path: str):
     _safe_path(path)
     row = await authorize(sandbox_id, port, request.headers.get('x-session-api-key'))
+    if _SLOTS is not None and _is_plain_alive(request, port, path):
+        return await _proxy_alive(request, sandbox_id, row)
     return await _proxy_guest_http(request, row, port, path)
+
+
+def _is_plain_alive(request: Request, port: int, path: str) -> bool:
+    """The only request a prepared socket may carry: idempotent, body-less."""
+    headers = request.headers
+    return (
+        request.method == 'GET'
+        and port == 8000
+        and path == 'alive'
+        and not request.scope['query_string']
+        and headers.get('content-length', '0') == '0'
+        and 'transfer-encoding' not in headers
+        and 'upgrade' not in headers
+    )
+
+
+async def _proxy_alive(request: Request, sandbox_id: str, row: GatewayRow):
+    assert _SLOTS is not None
+    prepared, outcome = _SLOTS.take(
+        sandbox_id, row.provider_resource_id, row.session_api_key_hash
+    )
+    if outcome != 'miss_none':
+        log_prepare_outcome('gateway.prepare_use', outcome)
+    if prepared is None:
+        return await _proxy_guest_http(request, row, 8000, 'alive')
+    try:
+        return await _proxy_guest_http(request, row, 8000, 'alive', prepared=prepared)
+    except HTTPException as exc:
+        if exc.status_code != 502:
+            raise
+    # Only a transport failure before any response: this GET is idempotent,
+    # so exactly one fresh-tunnel attempt is safe. Nothing else is retried.
+    log_prepare_outcome('gateway.prepare_use', 'stale_fallback', level=logging.WARNING)
+    # The prepared attempt can outlive a pause or key rotation; the fresh dial
+    # is authorized again against the current row and fails closed otherwise.
+    row = await authorize(sandbox_id, 8000, request.headers.get('x-session-api-key'))
+    return await _proxy_guest_http(request, row, 8000, 'alive')
 
 
 async def _proxy_guest_http(
@@ -196,9 +258,18 @@ async def _proxy_guest_http(
     row: GatewayRow,
     port: int,
     path: str,
+    *,
+    prepared: PreparedWebSocket | None = None,
 ):
-    tunnel = tcp_forward(_tunnel_url(row, port), read_secret('DO_MARS_TEAM_TOKEN'))
-    origin = await tunnel.__aenter__()
+    tunnel = tcp_forward(
+        _tunnel_url(row, port), read_secret('DO_MARS_TEAM_TOKEN'), prepared=prepared
+    )
+    try:
+        origin = await tunnel.__aenter__()
+    except BaseException:
+        if prepared is not None:
+            await prepared.aclose()
+        raise
     client = aiohttp.ClientSession(
         timeout=aiohttp.ClientTimeout(total=None, connect=20), auto_decompress=False
     )
@@ -227,13 +298,21 @@ async def _proxy_guest_http(
                 if key.lower()
                 not in {'x-session-api-key', 'x-access-token', 'x-forwarded-host'}
             }
-        response = await client.request(
+        sending = client.request(
             request.method,
             target,
-            data=request.stream(),
+            # A prepared attempt is only ever a body-less GET /alive; leaving
+            # the request stream unread keeps the fresh-tunnel fallback valid.
+            data=None if prepared is not None else request.stream(),
             headers=headers,
             allow_redirects=False,
         )
+        if prepared is not None:
+            response = await asyncio.wait_for(
+                sending, _PREPARED_ALIVE_RESPONSE_TIMEOUT_SECONDS
+            )
+        else:
+            response = await sending
         if response.status >= 400:
             log_diagnostic(
                 'do_mars.gateway_guest_response',
@@ -482,3 +561,32 @@ if _preview_domain:
             Mount('/', app),
         ]
     )
+
+
+# Cluster-local prepare listener. Never mounted on ``app``: it is served only
+# by do_mars_gateway_server on its own port, which no public route reaches.
+prepare_app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@prepare_app.post('/prepare/{sandbox_id}')
+async def prepare_preconnect(request: Request, sandbox_id: str):
+    if _SLOTS is None:
+        raise HTTPException(404)
+    if not valid_prepare_token(request.headers.get(PREPARE_TOKEN_HEADER), _PREPARE_TOKEN):
+        raise HTTPException(401)
+    row = await authorize(sandbox_id, 8000, request.headers.get('x-session-api-key'))
+    outcome = _SLOTS.offer(
+        sandbox_id,
+        row.provider_resource_id,
+        row.session_api_key_hash,
+        _tunnel_url(row),
+        read_secret('DO_MARS_TEAM_TOKEN'),
+    )
+    log_prepare_outcome('gateway.prepare', outcome)
+    status = {'accepted': 202, 'duplicate': 409, 'busy': 503}[outcome]
+    return JSONResponse({'outcome': outcome}, status_code=status)
+
+
+async def close_preconnect() -> None:
+    if _SLOTS is not None:
+        await _SLOTS.aclose()

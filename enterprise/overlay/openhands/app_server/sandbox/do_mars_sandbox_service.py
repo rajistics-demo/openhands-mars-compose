@@ -51,6 +51,7 @@ from openhands.app_server.sandbox.do_mars_pool_store import (
     claim_one,
     promote_claim_to_sandbox,
 )
+from openhands.app_server.sandbox.do_mars_preconnect import GatewayPrepareClient
 from openhands.app_server.sandbox.do_mars_preview import (
     PREVIEW_PORT,
     preview_domain,
@@ -139,6 +140,7 @@ class DoMarsSandboxService(ManagedSandboxService):
     # operator both constructs this with a config AND sets
     # ``DO_MARS_POOL_ENABLED=true`` for this exact spec.
     pool_config: DoMarsPoolConfig | None = None
+    gateway_prepare: GatewayPrepareClient | None = None
 
     def exposed_urls(self, row: StoredSandbox) -> list[ExposedUrl]:
         urls = [
@@ -550,6 +552,10 @@ class DoMarsSandboxService(ManagedSandboxService):
             await self.db_session.commit()
 
             session = await self.wait_ready(slot.provider_resource_id)
+            if self.gateway_prepare is not None:
+                # Best effort and non-blocking: the provider handshake overlaps
+                # init, and a miss only means the first /alive dials normally.
+                self.gateway_prepare.fire(row.id, key)
             await self._init_agent_server(row, session, spec, extra_env)
         except BaseException:
             if row.provider_resource_id:
@@ -849,6 +855,11 @@ class DoMarsSandboxServiceInjector(ManagedSandboxServiceInjector):
     # It never raises for the all-unset/disabled case, only once
     # DO_MARS_POOL_ENABLED=true (do_mars_pool_config.py).
     _pool_config: DoMarsPoolConfig = PrivateAttr(default_factory=DoMarsPoolConfig.from_env)
+    # Same PrivateAttr pattern: None unless DO_MARS_GATEWAY_PRECONNECT=true,
+    # and fails fast here when enabled without its URL or dedicated token.
+    _gateway_prepare: GatewayPrepareClient | None = PrivateAttr(
+        default_factory=GatewayPrepareClient.from_env
+    )
 
     async def inject(
         self, state: InjectorState, request: Request | None = None
@@ -883,4 +894,5 @@ class DoMarsSandboxServiceInjector(ManagedSandboxServiceInjector):
                 preview_domain=preview_domain(get_global_config().web_url or ''),
                 lifecycle=self.lifecycle,
                 pool_config=self._pool_config,
+                gateway_prepare=self._gateway_prepare,
             )

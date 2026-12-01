@@ -12,6 +12,7 @@
 0644 canvas/authenticated-preview.patch
 0644 compose/Caddyfile.example
 0644 compose/docker-compose.canvas-pilot.yml
+0644 compose/docker-compose.mars-preconnect.yml
 0644 compose/docker-compose.mars.yml
 0644 compose/mars.env.example
 0644 docker/automation.Dockerfile
@@ -19,6 +20,7 @@
 0644 docs/CANVAS.md
 0644 docs/DEVELOPMENT.md
 0644 docs/DIAGNOSTICS.md
+0644 docs/GATEWAY_PRECONNECT.md
 0644 docs/INSTALL.md
 0644 docs/INSTALLER_CONTRACT.md
 0644 docs/INSTALL_MANUAL.md
@@ -38,12 +40,14 @@
 0644 enterprise/overlay/openhands/app_server/sandbox/do_mars_client.py
 0644 enterprise/overlay/openhands/app_server/sandbox/do_mars_credentials.py
 0644 enterprise/overlay/openhands/app_server/sandbox/do_mars_diagnostics.py
+0644 enterprise/overlay/openhands/app_server/sandbox/do_mars_gateway_server.py
 0644 enterprise/overlay/openhands/app_server/sandbox/do_mars_pool_config.py
 0644 enterprise/overlay/openhands/app_server/sandbox/do_mars_pool_models.py
 0644 enterprise/overlay/openhands/app_server/sandbox/do_mars_pool_provider.py
 0644 enterprise/overlay/openhands/app_server/sandbox/do_mars_pool_reconciler.py
 0644 enterprise/overlay/openhands/app_server/sandbox/do_mars_pool_store.py
 0644 enterprise/overlay/openhands/app_server/sandbox/do_mars_pool_worker.py
+0644 enterprise/overlay/openhands/app_server/sandbox/do_mars_preconnect.py
 0644 enterprise/overlay/openhands/app_server/sandbox/do_mars_preview.py
 0644 enterprise/overlay/openhands/app_server/sandbox/do_mars_proxy.py
 0644 enterprise/overlay/openhands/app_server/sandbox/do_mars_sandbox_service.py
@@ -63,6 +67,7 @@
 0644 enterprise/tests/unit/app_server/test_do_mars_browser_preview.py
 0644 enterprise/tests/unit/app_server/test_do_mars_diagnostics.py
 0644 enterprise/tests/unit/app_server/test_do_mars_gateway_lifecycle.py
+0644 enterprise/tests/unit/app_server/test_do_mars_gateway_preconnect.py
 0644 enterprise/tests/unit/app_server/test_do_mars_lifecycle_idle_probe.py
 0644 enterprise/tests/unit/app_server/test_do_mars_package_fixes.py
 0644 enterprise/tests/unit/app_server/test_do_mars_startup_health_auth.py

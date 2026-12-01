@@ -1,3 +1,4 @@
+{{- $preconnect := .Values.gatewayPreconnect | default dict -}}
 {{- $fullname := include "mars-doks.fullname" . -}}
 apiVersion: apps/v1
 kind: Deployment
@@ -47,6 +48,18 @@ spec:
           image: "{{ required "image.repository is required" .Values.image.repository }}:{{ required "image.tag is required" .Values.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy | default "IfNotPresent" }}
           command:
+            {{- if $preconnect.enabled }}
+            {{- include "mars-doks.preconnectGuard" . }}
+            # Same public listener (no access log, proxy headers) plus the
+            # cluster-internal prepare listener, in one process.
+            - python
+            - -m
+            - openhands.app_server.sandbox.do_mars_gateway_server
+            - --port
+            - "8100"
+            - --prepare-port
+            - {{ $preconnect.port | default 8101 | quote }}
+            {{- else }}
             - uvicorn
             - openhands.app_server.sandbox.do_mars_proxy:app
             - --host
@@ -57,6 +70,7 @@ spec:
             # key in the query string.
             - --no-access-log
             - --proxy-headers
+            {{- end }}
           env:
             {{- include "mars-doks.gatewayDbEnv" . | nindent 12 }}
             - name: DO_MARS_ENABLE_BROWSER_PREVIEW
@@ -67,11 +81,26 @@ spec:
               value: /run/mars-secrets/mars_team_token
             - name: DO_MARS_SESSION_SIGNING_KEY_FILE
               value: /run/mars-secrets/mars_session_signing_key
+            {{- if $preconnect.enabled }}
+            - name: DO_MARS_GATEWAY_PRECONNECT
+              value: "true"
+            - name: DO_MARS_GATEWAY_PREPARE_TOKEN_FILE
+              value: /run/mars-gateway-prepare/prepare_token
+            {{- end }}
           volumeMounts:
             {{- include "mars-doks.secretVolumeMount" . | nindent 12 }}
+            {{- if $preconnect.enabled }}
+            - name: mars-gateway-prepare
+              mountPath: /run/mars-gateway-prepare
+              readOnly: true
+            {{- end }}
           ports:
             - name: http
               containerPort: 8100
+            {{- if $preconnect.enabled }}
+            - name: prepare
+              containerPort: {{ $preconnect.port | default 8101 }}
+            {{- end }}
           # /alive is an unauthenticated liveness ping only ("is the ASGI
           # app up at all"); it never dials a sandbox and carries no
           # session key, so it is a correct k8s probe target as-is. It is
@@ -95,6 +124,15 @@ spec:
             {{- toYaml (.Values.resources | default dict) | nindent 12 }}
       volumes:
         {{- include "mars-doks.secretVolume" . | nindent 8 }}
+        {{- if $preconnect.enabled }}
+        - name: mars-gateway-prepare
+          secret:
+            secretName: {{ $preconnect.existingSecret }}
+            defaultMode: 0440
+            items:
+              - key: prepare_token
+                path: prepare_token
+        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

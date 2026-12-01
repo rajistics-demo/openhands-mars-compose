@@ -26,6 +26,7 @@ EVENTS = frozenset(
         'do_mars.gateway_guest_response',
         'do_mars.gateway_guest_transport_error',
         'do_mars.gateway_guest_ws_failed',
+        'do_mars.gateway_prepare',
     }
 )
 OPERATIONS = frozenset(
@@ -40,6 +41,8 @@ OPERATIONS = frozenset(
         'init.post',
         'gateway.http',
         'gateway.ws',
+        'gateway.prepare',
+        'gateway.prepare_use',
         'idle.probe',
         'health.probe',
     }
@@ -53,6 +56,24 @@ REASONS = frozenset(
         'not_dormant',
         'bad_status',
         'transport_error',
+    }
+)
+# Optional gateway preconnect: one bounded record per prepare or use outcome.
+PREPARE_OUTCOMES = frozenset(
+    {
+        'accepted',
+        'busy',
+        'duplicate',
+        'open_failed',
+        'expired',
+        'cancelled',
+        'hit',
+        'miss_none',
+        'miss_pending',
+        'miss_expired',
+        'miss_failed',
+        'miss_mismatch',
+        'stale_fallback',
     }
 )
 METHODS = frozenset({'GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'})
@@ -79,6 +100,7 @@ def _valid(name: str, value: object) -> object | None:
         'reason': REASONS,
         'method': METHODS,
         'frame_type': FRAME_TYPES,
+        'outcome': PREPARE_OUTCOMES,
     }.get(name)
     return value if vocabulary is not None and value in vocabulary else None
 
