@@ -32,6 +32,10 @@ flowchart LR
 
 ## Warm-start latency
 
+To try gateway preconnect, build the updated Enterprise image from `main`
+and follow the [Compose or Helm upgrade steps](docs/GATEWAY_PRECONNECT.md#upgrade-from-main).
+The feature uses a warm pool and one gateway replica.
+
 | Benchmark | Claim | Ready | Exec |
 |---|---:|---:|---:|
 | Original OpenHands | 2.43 s | 3.60 s | 0.78 s |
@@ -81,7 +85,8 @@ Install Docker using the [official Docker Engine instructions](https://docs.dock
 
 Download the versioned ZIP and checksum from [GitHub Releases](https://github.com/rajistics-demo/openhands-mars-compose/releases), or clone this repository and check out the corresponding release tag. Extract the bundle on the machine that will run Compose.
 
-For this release, download both assets from [v1.88.0-mars2](https://github.com/rajistics-demo/openhands-mars-compose/releases/tag/v1.88.0-mars2), then run:
+For the earlier packaged Compose release, download both assets from
+[v1.88.0-mars2](https://github.com/rajistics-demo/openhands-mars-compose/releases/tag/v1.88.0-mars2), then run:
 
 ```bash
 sha256sum -c openhands-enterprise-mars-1.88.0-mars2.zip.sha256

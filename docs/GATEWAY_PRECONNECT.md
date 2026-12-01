@@ -8,6 +8,23 @@ normal transport, unchanged.
 
 Off by default. Nothing is read, listened on or mounted while off.
 
+## Upgrade from main
+
+Build a new Enterprise image from this repository's `main` branch. The
+published `v1.88.0-mars2` ZIP predates gateway preconnect.
+
+- **Docker Compose.** Use the [Enterprise image build instructions](INSTALL_MANUAL.md#5-build-the-images).
+  Set `MARS_APP_IMAGE` to the new image tag, keep your existing Compose files
+  and settings, and follow [Enable with Compose](#enable-with-compose-single-gateway).
+- **Helm.** Use the [Helm image build and upgrade instructions](../doks/docs/HELM.md).
+  Set both the OpenHands and MARS companion releases to the new Enterprise image
+  tag. Keep your existing namespace, release names, and site values, and follow
+  [Enable with Helm](#enable-with-helm-single-gateway-replica).
+
+Keep the warm pool enabled and wait for a healthy pooled VM before testing.
+Use the [verification steps](#verify) to confirm that authenticated `/alive`
+reuses the prepared socket.
+
 ## Scope
 
 - Only warm-pool claims (`_start_sandbox_from_pool`) send a prepare request.
