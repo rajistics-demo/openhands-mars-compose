@@ -75,6 +75,19 @@ settings. To roll back to an image from before gateway preconnect, set
 the image together with the chart (`mars-doks` 0.1.0) and post-renderer from
 the same earlier revision.
 
+## Optimized warm starts
+
+Enable the warm pool and build the MARS image from this revision. Add
+`-f doks/helm/values/optimized.values.yaml` as the last values file for the
+**OpenHands** Helm install or upgrade. Use the usual MARS post-renderer.
+This selects the optimized warm-start settings tested with Agent Server
+1.58.2.
+
+For a baseline, use the same image and pool and layer
+`-f doks/helm/values/warm-eval.values.example.yaml` last. Run a warm-up burst
+before timing Claim and Ready, and use the authenticated `/alive` check
+for Ready.
+
 ## Warm-start evaluation flags
 
 Four independent app flags, all default off, change only warm-pool claims.
