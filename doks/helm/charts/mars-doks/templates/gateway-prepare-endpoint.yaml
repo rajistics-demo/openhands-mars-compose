@@ -1,0 +1,18 @@
+{{- if ne (include "mars-doks.preconnectMode" .) "off" }}
+{{- $preconnect := .Values.gatewayPreconnect }}
+# Availability marker, published only while this release's gateway preconnect
+# is on. The app release's post-renderer mounts it optionally next to the
+# prepare token; the app checks only that it exists and sends prepares to its
+# own pinned DO_MARS_GATEWAY_PREPARE_URL, never to the address below (kept for
+# operators to compare). When preconnect is turned off here this ConfigMap is
+# deleted and the app stops preparing at its next refresh. No credential.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "mars-doks.preconnectEndpointName" . }}
+  labels:
+    {{- include "mars-doks.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gateway
+data:
+  prepare_url: {{ printf "http://%s-gateway.%s.svc.cluster.local:%v" (include "mars-doks.fullname" .) .Release.Namespace (int ($preconnect.port | default 8101)) | quote }}
+{{- end }}

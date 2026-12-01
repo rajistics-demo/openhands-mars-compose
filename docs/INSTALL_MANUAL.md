@@ -74,9 +74,15 @@ With this role, the plaintext and encrypted session-key columns cannot be read. 
 ## 5. Build the images
 
 ```bash
-docker build -f docker/enterprise.Dockerfile  -t registry.example.invalid/openhands-enterprise-mars:1.88.0-mars2 .
-docker build -f docker/automation.Dockerfile -t registry.example.invalid/openhands-automation-mars:1.30.0-mars2 .
+docker build -f docker/enterprise.Dockerfile  -t registry.example.invalid/openhands-enterprise-mars:1.88.0-mars3 .
+docker build -f docker/automation.Dockerfile -t registry.example.invalid/openhands-automation-mars:1.30.0-mars3 .
 ```
+
+These tags match this source tree (package `1.88.0-mars3`, which includes
+gateway preconnect). When building from the published `v1.88.0-mars2` ZIP,
+use its `-mars2` tags instead. `compose/mars.env.example` shows `-mars2`
+sample tags: set `MARS_APP_IMAGE` and `MARS_AUTOMATION_IMAGE` to the tags or
+digests you actually built.
 
 Each build fails without writing anything if the base differs from the release:
 

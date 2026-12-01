@@ -855,8 +855,9 @@ class DoMarsSandboxServiceInjector(ManagedSandboxServiceInjector):
     # It never raises for the all-unset/disabled case, only once
     # DO_MARS_POOL_ENABLED=true (do_mars_pool_config.py).
     _pool_config: DoMarsPoolConfig = PrivateAttr(default_factory=DoMarsPoolConfig.from_env)
-    # Same PrivateAttr pattern: None unless DO_MARS_GATEWAY_PRECONNECT=true,
-    # and fails fast here when enabled without its URL or dedicated token.
+    # Same PrivateAttr pattern, resolved once here at startup: None when off;
+    # with explicit true it fails fast without its URL or dedicated token; with
+    # auto (do_mars_preconnect.py) any problem only leaves it None.
     _gateway_prepare: GatewayPrepareClient | None = PrivateAttr(
         default_factory=GatewayPrepareClient.from_env
     )

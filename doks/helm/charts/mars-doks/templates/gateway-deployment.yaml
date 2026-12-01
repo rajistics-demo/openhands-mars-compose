@@ -1,4 +1,6 @@
 {{- $preconnect := .Values.gatewayPreconnect | default dict -}}
+{{- $mode := include "mars-doks.preconnectMode" . -}}
+{{- $on := ne $mode "off" -}}
 {{- $fullname := include "mars-doks.fullname" . -}}
 apiVersion: apps/v1
 kind: Deployment
@@ -48,7 +50,7 @@ spec:
           image: "{{ required "image.repository is required" .Values.image.repository }}:{{ required "image.tag is required" .Values.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy | default "IfNotPresent" }}
           command:
-            {{- if $preconnect.enabled }}
+            {{- if $on }}
             {{- include "mars-doks.preconnectGuard" . }}
             # Same public listener (no access log, proxy headers) plus the
             # cluster-internal prepare listener, in one process.
@@ -81,15 +83,26 @@ spec:
               value: /run/mars-secrets/mars_team_token
             - name: DO_MARS_SESSION_SIGNING_KEY_FILE
               value: /run/mars-secrets/mars_session_signing_key
-            {{- if $preconnect.enabled }}
+            {{- if $on }}
+            {{- if eq $mode "true" }}
+            # Explicit opt-in, unchanged: strict.
             - name: DO_MARS_GATEWAY_PRECONNECT
               value: "true"
+            {{- else }}
+            # Default activation. A separate variable, so images that parse
+            # DO_MARS_GATEWAY_PRECONNECT as a boolean ignore it and run the
+            # public listener only. A missing, unreadable or invalid token, or
+            # a prepare listener that cannot start, leaves preconnect off and
+            # 8100 serving.
+            - name: DO_MARS_GATEWAY_PRECONNECT_MODE
+              value: "auto"
+            {{- end }}
             - name: DO_MARS_GATEWAY_PREPARE_TOKEN_FILE
               value: /run/mars-gateway-prepare/prepare_token
             {{- end }}
           volumeMounts:
             {{- include "mars-doks.secretVolumeMount" . | nindent 12 }}
-            {{- if $preconnect.enabled }}
+            {{- if $on }}
             - name: mars-gateway-prepare
               mountPath: /run/mars-gateway-prepare
               readOnly: true
@@ -97,7 +110,7 @@ spec:
           ports:
             - name: http
               containerPort: 8100
-            {{- if $preconnect.enabled }}
+            {{- if $on }}
             - name: prepare
               containerPort: {{ $preconnect.port | default 8101 }}
             {{- end }}
@@ -124,11 +137,15 @@ spec:
             {{- toYaml (.Values.resources | default dict) | nindent 12 }}
       volumes:
         {{- include "mars-doks.secretVolume" . | nindent 8 }}
-        {{- if $preconnect.enabled }}
+        {{- if $on }}
         - name: mars-gateway-prepare
           secret:
             secretName: {{ $preconnect.existingSecret }}
             defaultMode: 0440
+            {{- if eq $mode "auto" }}
+            # Default activation must never keep the pod from starting.
+            optional: true
+            {{- end }}
             items:
               - key: prepare_token
                 path: prepare_token

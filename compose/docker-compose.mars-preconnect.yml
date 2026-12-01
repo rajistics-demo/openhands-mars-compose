@@ -1,9 +1,16 @@
 # Optional gateway preconnect (docs/GATEWAY_PRECONNECT.md), single gateway only.
 # Use as an extra -f after docker-compose.mars.yml; without it nothing changes.
 # Needs ${MARS_SECRETS_DIR}/gateway_prepare_token: a fresh random value of at
-# least 32 characters that is not a copy of any other MARS credential.
+# least 32 characters that is not a copy of any other MARS credential, mode
+# 0640 and group 42420 so the non-root gateway can read it.
+# DO_MARS_GATEWAY_PRECONNECT stays a boolean (earlier images parse it as one)
+# and defaults to true: explicit opt-in, a bad token stops startup. The
+# installer sets it to false with DO_MARS_GATEWAY_PRECONNECT_MODE=auto, which
+# earlier images ignore: a bad or unreadable token, or a prepare listener that
+# cannot start, only leaves preconnect off and port 8100 keeps serving.
 x-preconnect-app-env: &preconnect-app-env
-  DO_MARS_GATEWAY_PRECONNECT: 'true'
+  DO_MARS_GATEWAY_PRECONNECT: ${DO_MARS_GATEWAY_PRECONNECT:-true}
+  DO_MARS_GATEWAY_PRECONNECT_MODE: ${DO_MARS_GATEWAY_PRECONNECT_MODE:-}
   DO_MARS_GATEWAY_PREPARE_URL: http://mars-gateway:8101
   DO_MARS_GATEWAY_PREPARE_TOKEN_FILE: /run/secrets/mars_gateway_prepare_token
 
@@ -28,7 +35,8 @@ services:
       - --prepare-port
       - '8101'
     environment:
-      DO_MARS_GATEWAY_PRECONNECT: 'true'
+      DO_MARS_GATEWAY_PRECONNECT: ${DO_MARS_GATEWAY_PRECONNECT:-true}
+      DO_MARS_GATEWAY_PRECONNECT_MODE: ${DO_MARS_GATEWAY_PRECONNECT_MODE:-}
       DO_MARS_GATEWAY_PREPARE_TOKEN_FILE: /run/secrets/mars_gateway_prepare_token
     secrets:
       - mars_gateway_prepare_token

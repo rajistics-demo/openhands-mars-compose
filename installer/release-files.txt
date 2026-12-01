@@ -68,6 +68,7 @@
 0644 enterprise/tests/unit/app_server/test_do_mars_diagnostics.py
 0644 enterprise/tests/unit/app_server/test_do_mars_gateway_lifecycle.py
 0644 enterprise/tests/unit/app_server/test_do_mars_gateway_preconnect.py
+0644 enterprise/tests/unit/app_server/test_do_mars_gateway_preconnect_auto.py
 0644 enterprise/tests/unit/app_server/test_do_mars_lifecycle_idle_probe.py
 0644 enterprise/tests/unit/app_server/test_do_mars_package_fixes.py
 0644 enterprise/tests/unit/app_server/test_do_mars_startup_health_auth.py

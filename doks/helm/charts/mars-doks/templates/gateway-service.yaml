@@ -1,4 +1,5 @@
 {{- $preconnect := .Values.gatewayPreconnect | default dict -}}
+{{- $on := ne (include "mars-doks.preconnectMode" .) "off" -}}
 apiVersion: v1
 kind: Service
 metadata:
@@ -15,7 +16,7 @@ spec:
     - name: http
       port: 8100
       targetPort: 8100
-    {{- if $preconnect.enabled }}
+    {{- if $on }}
     - name: prepare
       port: {{ $preconnect.port | default 8101 }}
       targetPort: prepare

@@ -420,7 +420,7 @@ class CheckAndUp(Base):
         self.assertEqual(auto['AUTOMATION_OPENHANDS_API_BASE_URL'], 'http://app:3000')
         self.assertEqual(auto['AUTOMATION_SANDBOX_INTERNAL_URL'], '')
         self.assertEqual(services['app']['environment']['OH_SANDBOX_MAX_NUM_SANDBOXES'], '10')
-        self.assertEqual(services['app']['image'], 'openhands-enterprise-mars:1.88.0-mars2')
+        self.assertEqual(services['app']['image'], 'openhands-enterprise-mars:1.88.0-mars3')
         for name in ('proxy', 'mars-gateway'):
             self.assertEqual([p['host_ip'] for p in services[name]['ports']], ['127.0.0.1'])
         self.assertNotIn('example.invalid', json.dumps(services))
@@ -765,6 +765,98 @@ class CheckAndUp(Base):
             self.assertNotIn('Traceback', out + err)
 
 
+@unittest.skipUnless(HAVE_REAL_COMPOSE, 'needs MARS_STOCK_COMPOSE and a real docker CLI for compose config')
+class GatewayPreconnectDefault(Base):
+    """Default (auto) gateway preconnect through a real Compose merge."""
+
+    def add_site(self, **values):
+        with open(self.dir / 'site.env', 'a') as fh:
+            for key, value in values.items():
+                fh.write(f'\n{key}={value}')
+
+    def enable_pool(self):
+        self.add_site(DO_MARS_POOL_ENABLED='true', DO_MARS_POOL_SANDBOX_SPEC_ID='spec-1',
+                      DO_MARS_POOL_MIN_HOT='1', DO_MARS_POOL_MAX_TOTAL='2')
+
+    def services(self):
+        inst = ms.Install(str(self.dir))
+        state, site = inst.load_state(ms.load_lock()), inst.read_site()
+        res = ms.run_docker(inst.compose_args(state, 'mars', site) + ['config', '--format', 'json'])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return json.loads(res.stdout)['services']
+
+    def check(self):
+        rc, out, err = self.cli('check', '--dir', str(self.dir), '--stage', 'mars')
+        for secret in self.secrets():
+            self.assertNotIn(secret, out + err)
+        return rc, out
+
+    def test_init_generates_a_private_dedicated_token(self):
+        self.init()
+        token = self.dir / 'secrets' / ms.PREPARE_TOKEN_FILE
+        self.assertEqual(token.stat().st_mode & 0o077, 0)
+        value = token.read_text().strip()
+        self.assertGreaterEqual(len(value), 32)
+        others = [(self.dir / 'secrets' / n).read_text().strip() for n in ms.SECRET_FILES]
+        self.assertNotIn(value, others)
+        self.assertIn(value, self.secrets())  # redacted from installer output
+        self.assertTrue((self.dir / 'compose' / 'docker-compose.mars-preconnect.yml').is_file())
+        self.assertIn('DO_MARS_GATEWAY_PRECONNECT=auto', (self.dir / 'site.env').read_text())
+
+    def test_eligible_default_turns_preconnect_on_with_a_private_listener(self):
+        self.prepare_mars()
+        self.enable_pool()
+        rc, out = self.check()
+        self.assertEqual(rc, 0, out)
+        self.assertIn('gateway preconnect on (auto)', out)
+        services = self.services()
+        gw = services['mars-gateway']
+        self.assertEqual(gw['command'][-2:], ['--prepare-port', '8101'])
+        self.assertEqual([str(p['published']) for p in gw['ports']], ['8100'])
+        self.assertIn('8101', [str(x) for x in gw['expose']])
+        for name in ('app', 'worker', 'mars-gateway'):
+            # Earlier images parse the legacy boolean; only newer ones read the mode.
+            self.assertEqual(services[name]['environment']['DO_MARS_GATEWAY_PRECONNECT'], 'false')
+            self.assertEqual(services[name]['environment']['DO_MARS_GATEWAY_PRECONNECT_MODE'], 'auto')
+            self.assertIn('mars_gateway_prepare_token', [x['source'] for x in services[name]['secrets']])
+        self.assertEqual(services['app']['environment']['DO_MARS_GATEWAY_PREPARE_URL'], 'http://mars-gateway:8101')
+        self.assertFalse(any('8101' in str(p.get('published')) for s in services.values() for p in s.get('ports') or []))
+
+    def test_pool_disabled_or_explicit_false_leaves_the_gateway_unchanged(self):
+        self.prepare_mars()
+        rc, out = self.check()
+        self.assertEqual(rc, 0, out)
+        self.assertIn('gateway preconnect off (warm pool not enabled)', out)
+        self.assertEqual(self.services()['mars-gateway']['command'][0], 'uvicorn')
+        self.enable_pool()
+        self.add_site(DO_MARS_GATEWAY_PRECONNECT='false')
+        rc, out = self.check()
+        self.assertEqual(rc, 0, out)
+        self.assertIn('gateway preconnect off (disabled in site.env)', out)
+        gw = self.services()['mars-gateway']
+        self.assertEqual(gw['command'][0], 'uvicorn')
+        self.assertNotIn('DO_MARS_GATEWAY_PRECONNECT', gw['environment'])
+        self.assertNotIn('8101', [str(x) for x in gw.get('expose') or []])
+
+    def test_unreadable_or_missing_token_fails_safe_but_explicit_true_fails_check(self):
+        self.prepare_mars()
+        self.enable_pool()
+        token = self.dir / 'secrets' / ms.PREPARE_TOKEN_FILE
+        with mock.patch.object(ms, 'GATEWAY_UID', 42420), mock.patch.object(ms, 'GATEWAY_GID', 42420):
+            _, out = self.check()  # a uid/gid that cannot read the 0600 token
+        self.assertIn('warn  gateway preconnect left off (optional)', out)
+        self.assertIn('not readable by gateway uid/gid 42420', out)
+        token.unlink()
+        rc, out = self.check()
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f'gateway preconnect off (no secrets/{ms.PREPARE_TOKEN_FILE})', out)
+        self.assertEqual(self.services()['mars-gateway']['command'][0], 'uvicorn')
+        self.add_site(DO_MARS_GATEWAY_PRECONNECT='true')
+        rc, out = self.check()
+        self.assertEqual(rc, 1)
+        self.assertIn('FAIL  gateway preconnect (DO_MARS_GATEWAY_PRECONNECT=true)', out)
+
+
 class PoolAndCanvasSiteWiring(unittest.TestCase):
     """validate_site / Install.config_files / Install.compose_args / verify_rendered
     for the opt-in warm pool and Canvas pilot build site keys, as pure functions -
@@ -897,6 +989,83 @@ class PoolAndCanvasSiteWiring(unittest.TestCase):
             {'project': 'p'}, 'baseline', self.site(DO_MARS_POOL_ENABLED='true'))
         self.assertNotIn('--profile', args)
 
+
+    # --- gateway preconnect (default auto) ---
+
+    def test_preconnect_setting_must_be_auto_true_or_false(self):
+        for value in ('auto', 'true', 'false'):
+            ms.validate_site(self.site(DO_MARS_GATEWAY_PRECONNECT=value), 'mars')
+        with self.assertRaises(ms.SetupError):
+            ms.validate_site(self.site(DO_MARS_GATEWAY_PRECONNECT='yes'), 'mars')
+
+    def preconnect_install(self, token=True, mode=0o640):
+        inst = self.install()
+        inst.secrets_dir.mkdir(parents=True)
+        inst.compose_dir.mkdir()
+        inst.preconnect_overlay.write_bytes(ms.PRECONNECT_OVERLAY_SRC.read_bytes())
+        if token:
+            path = inst.secrets_dir / ms.PREPARE_TOKEN_FILE
+            path.write_text('t' * 64)
+            os.chmod(path, mode)
+        self.addCleanup(shutil.rmtree, inst.dir.parent, True)
+        return inst
+
+    def gateway_is_me(self):
+        for name, value in (('GATEWAY_UID', os.getuid()), ('GATEWAY_GID', os.getgid())):
+            patcher = mock.patch.object(ms, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_preconnect_default_eligibility(self):
+        self.gateway_is_me()
+        pool = {'DO_MARS_POOL_ENABLED': 'true'}
+        inst = self.preconnect_install()
+        self.assertEqual(inst.preconnect_plan('mars', self.site(**pool)), ('auto', []))
+        self.assertEqual(inst.preconnect_plan('mars', self.site())[0], 'off')  # pool not explicit
+        self.assertEqual(inst.preconnect_plan('baseline', self.site(**pool))[0], 'off')
+        self.assertEqual(inst.config_files('mars', self.site(**pool))[-1], inst.preconnect_overlay)
+        self.assertNotIn(inst.preconnect_overlay, inst.config_files('mars', self.site()))
+        self.assertEqual(self.preconnect_install(token=False).preconnect_plan('mars', self.site(**pool))[0], 'off')
+
+    def test_preconnect_explicit_disable_wins(self):
+        self.gateway_is_me()
+        inst = self.preconnect_install()
+        site = self.site(DO_MARS_POOL_ENABLED='true', DO_MARS_GATEWAY_PRECONNECT='false')
+        self.assertEqual(inst.preconnect_plan('mars', site)[0], 'off')
+        self.assertNotIn(inst.preconnect_overlay, inst.config_files('mars', site))
+
+    def test_preconnect_auto_never_uses_a_token_the_gateway_cannot_read_safely(self):
+        self.gateway_is_me()
+        pool = {'DO_MARS_POOL_ENABLED': 'true'}
+        with mock.patch.object(ms, 'GATEWAY_UID', 42420), mock.patch.object(ms, 'GATEWAY_GID', 42420):
+            mode, reasons = self.preconnect_install(mode=0o600).preconnect_plan('mars', self.site(**pool))
+        self.assertEqual(mode, 'off')
+        self.assertIn('chmod 0640', ' '.join(reasons))
+        mode, reasons = self.preconnect_install(mode=0o644).preconnect_plan('mars', self.site(**pool))
+        self.assertEqual(mode, 'off')
+        self.assertIn('world-accessible', ' '.join(reasons))
+        inst = self.preconnect_install()
+        (inst.secrets_dir / ms.PREPARE_TOKEN_FILE).write_text('short')
+        self.assertEqual(inst.preconnect_plan('mars', self.site(**pool))[0], 'off')
+        # Explicit opt-in keeps its strictness: the same problem is reported, not hidden.
+        mode, reasons = inst.preconnect_plan('mars', self.site(DO_MARS_GATEWAY_PRECONNECT='true'))
+        self.assertEqual(mode, 'true')
+        self.assertTrue(reasons)
+
+    def test_derived_env_always_pins_the_preconnect_mode(self):
+        inst = self.install()
+        lock = ms.load_lock()
+        text = inst.render_derived(lock, {'project': 'p'}, self.site())
+        self.assertEqual(text.count('DO_MARS_GATEWAY_PRECONNECT='), 1)
+        self.assertIn('DO_MARS_GATEWAY_PRECONNECT=false\nDO_MARS_GATEWAY_PRECONNECT_MODE=auto\n', text)
+        for setting, legacy in (('false', 'false'), ('true', 'true')):
+            text = inst.render_derived(lock, {'project': 'p'}, self.site(DO_MARS_GATEWAY_PRECONNECT=setting))
+            self.assertIn(f'DO_MARS_GATEWAY_PRECONNECT={legacy}\nDO_MARS_GATEWAY_PRECONNECT_MODE={setting}\n', text)
+            self.assertEqual(text.count('DO_MARS_GATEWAY_PRECONNECT='), 1)
+
+    def test_owned_config_files_includes_preconnect_overlay_path(self):
+        inst = self.install()
+        self.assertIn(str(inst.preconnect_overlay), inst.owned_config_files())
 
 if __name__ == '__main__':
     unittest.main()

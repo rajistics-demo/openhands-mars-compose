@@ -93,14 +93,21 @@ database:
 secrets:
   existingSecret: ""
 
-# Optional gateway preconnect (docs/GATEWAY_PRECONNECT.md). Off by default; the
-# rendered manifests are unchanged while off. When on, the gateway also serves
-# a cluster-internal prepare listener on `port`, exposed only as the `prepare`
-# port of the gateway ClusterIP Service (never routed by the Ingress). Requires
-# replicaCount.gateway == 1: prepared sockets live in one gateway process and
-# this chart provides no prepare-to-owner routing for multiple replicas.
+# Gateway preconnect (docs/GATEWAY_PRECONNECT.md). `auto` (default) turns it on
+# only when doMars.pool.enabled is true, replicaCount.gateway is 1 and
+# existingSecret names a dedicated prepare Secret; otherwise the rendered
+# manifests are unchanged. In auto mode the Secret is mounted optionally and a
+# missing, unreadable or invalid token, or a prepare listener that cannot
+# start, only leaves preconnect off: port 8100 keeps serving. `true` is the
+# explicit opt-in (strict: rendering fails without its requirements and the
+# gateway exits on a bad token); `false` always keeps it off. When on, the
+# gateway also serves a cluster-internal prepare listener on `port`, exposed
+# only as the `prepare` port of the gateway ClusterIP Service (never routed by
+# the Ingress), and publishes its address in the ConfigMap
+# `<existingSecret>-endpoint` for the app (see the post-renderer). Set
+# `false` before rolling back to an image older than this setting.
 gatewayPreconnect:
-  enabled: false
+  enabled: auto
   port: 8101
   # Dedicated Secret with only the key `prepare_token` (>= 32 chars, never a
   # copy of any MARS credential). Must differ from secrets.existingSecret.

@@ -12,7 +12,7 @@ The evaluated integration passed **1, 5 and 10 concurrent native jobs**, includi
 - The opt-in [warm pool](docs/INSTALL.md#warm-pool) keeps a bounded inventory of hot and paused MARS VMs for one Sandbox Spec.
 - The opt-in [Canvas pilot](docs/CANVAS.md) adds Pause to eligible MARS conversations and supports an authenticated live preview when users reopen the same conversation.
 - The runtime gateway carries HTTP and WebSocket traffic to Agent Server inside the VM through DO's authenticated port-forward. The VM has no public inbound service URL.
-- [Gateway preconnect](docs/GATEWAY_PRECONNECT.md) lets a single gateway replica prepare the authenticated health-check tunnel during warm startup. It is off by default and available for Docker Compose and [Helm](doks/docs/HELM.md).
+- [Gateway preconnect](docs/GATEWAY_PRECONNECT.md) lets a single gateway replica prepare the authenticated health-check tunnel during warm startup. It turns on automatically only when the warm pool is explicitly enabled, the gateway runs one replica and a dedicated prepare credential is configured, and it is available for Docker Compose and [Helm](doks/docs/HELM.md).
 - The VM calls back to Enterprise over HTTPS. Automation keeps run status and completion outcomes in its database, so the native history survives VM cleanup.
 - Docker Compose hosts the control plane. MARS provides the job's CPU, memory and workspace. An existing LLM gateway/provider remains a separate part of your model configuration. Allow its resolved hostname through MARS egress using `MARS_LLM_EGRESS_HOSTS`; see the installation guide.
 
@@ -36,20 +36,32 @@ To try gateway preconnect, build the updated Enterprise image from `main`
 and follow the [Compose or Helm upgrade steps](docs/GATEWAY_PRECONNECT.md#upgrade-from-main).
 The feature uses a warm pool and one gateway replica.
 
+**Upgrade and rollback.** This package (`1.88.0-mars3`, chart `mars-doks`
+0.2.0) signals default activation with `DO_MARS_GATEWAY_PRECONNECT_MODE` and
+keeps `DO_MARS_GATEWAY_PRECONNECT` a plain boolean, so the previous
+preconnect-capable image starts in normal mode with these settings.
+Rolling back further, to an image without gateway preconnect such as
+`v1.88.0-mars2`, means rolling back the image and the Compose or Helm
+packaging together; see [Disable or roll back](docs/GATEWAY_PRECONNECT.md#disable-or-roll-back).
+The benchmark below is unchanged by these packaging rules.
+
 | Benchmark | Claim | Ready | Exec |
 |---|---:|---:|---:|
 | Original OpenHands | 2.43 s | 3.60 s | 0.78 s |
 | DigitalOcean shim (original reported benchmark) | 1.06 s | 1.32 s | 2.15 s |
-| **Optimized OpenHands (latest)** | **1.34 s** | **1.47 s** | **0.77 s** |
+| **Combined EKS experiment: gateway preconnect + app-side changes (not reproduced by this package alone)** | **1.34 s** | **1.47 s** | **0.77 s** |
 
 **Claim** ends when the create API returns. **Ready** measures from create to a
 successful authenticated health check. **Exec** is one test command round-trip
 after the sandbox is ready.
 
 The OpenHands rows are medians from warm-pool tests on EKS. DigitalOcean
-measured its shim in a separate environment. The latest OpenHands numbers
-come from a combined experiment with gateway preconnect and app-side
-optimizations, including the optional single init request.
+measured its shim in a separate environment. The 1.47 s Ready median comes
+from one combined EKS experiment that paired gateway preconnect with
+app-side optimizations, including the optional single init request. Those
+app-side changes are not part of this package, and this package alone has
+not reproduced that result; expect different numbers from gateway
+preconnect by itself.
 
 ## Sandbox Spec compatibility
 

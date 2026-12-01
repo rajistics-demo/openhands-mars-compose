@@ -50,12 +50,30 @@ container name before emitting any manifests. For an installation that
 overrides those names, configure `MARS_POSTRENDER_DEPLOYMENT` and
 `MARS_POSTRENDER_CONTAINER` explicitly.
 
-## Optional gateway preconnect
+## Gateway preconnect
 
-Off by default. To enable it on a single gateway replica, see
-[docs/GATEWAY_PRECONNECT.md](../../docs/GATEWAY_PRECONNECT.md): the chart's
-`gatewayPreconnect` values, the post-renderer's optional
-`MARS_GATEWAY_PREPARE_SECRET`, and the three app env entries.
+`gatewayPreconnect.enabled` defaults to `auto`: it turns on only with
+`doMars.pool.enabled: true`, `replicaCount.gateway: 1` and
+`gatewayPreconnect.existingSecret` naming a dedicated prepare Secret, and the
+mount is optional so a missing Secret never blocks the gateway pod. The app
+side follows `MARS_GATEWAY_PREPARE_SECRET` and a pinned
+`DO_MARS_GATEWAY_PREPARE_URL` (the gateway Service's internal `:8101`
+origin) in the OpenHands values `env`, so the binding survives upgrades that
+do not export it. The gateway's endpoint ConfigMap is only an availability
+marker: the app checks it at startup and prepares, always to the pinned URL,
+only if it was present. Restart the app deployment after changing the
+gateway's preconnect setting. Default activation uses
+`DO_MARS_GATEWAY_PRECONNECT_MODE`; the boolean `DO_MARS_GATEWAY_PRECONNECT`
+that earlier images parse is left unset. See
+[docs/GATEWAY_PRECONNECT.md](../../docs/GATEWAY_PRECONNECT.md).
+
+**Upgrades and rollback.** The two releases can be upgraded in either order.
+The previous preconnect-capable image starts in normal mode with these
+settings. To roll back to an image from before gateway preconnect, set
+`DO_MARS_GATEWAY_PRECONNECT_MODE: "false"` in the OpenHands values `env` and
+`gatewayPreconnect.enabled: false` in the companion values, then roll back
+the image together with the chart (`mars-doks` 0.1.0) and post-renderer from
+the same earlier revision.
 
 ## Scope rule for `openhands-mars.values.yaml`
 

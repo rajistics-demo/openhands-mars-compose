@@ -43,9 +43,10 @@ from openhands.app_server.sandbox.do_mars_preview import (
 from openhands.app_server.sandbox.do_mars_preconnect import (
     PREPARE_TOKEN_HEADER,
     PreparedSlots,
+    gateway_prepare_token,
     log_prepare_outcome,
-    preconnect_enabled,
-    read_prepare_token,
+    log_setup_unavailable,
+    preconnect_mode,
     valid_prepare_token,
 )
 from openhands.app_server.sandbox.do_mars_secrets import read_secret
@@ -190,9 +191,13 @@ def _tunnel_url(row: GatewayRow, port: int = 8000) -> str:
 
 
 # Optional preconnect (do_mars_preconnect.py). Read once; nothing is read and
-# no slot table exists unless DO_MARS_GATEWAY_PRECONNECT=true.
-_PRECONNECT = preconnect_enabled()
-_PREPARE_TOKEN = read_prepare_token() if _PRECONNECT else ''
+# no slot table exists unless preconnect_mode() is true or auto. In auto mode
+# an unusable token only leaves preconnect off (public app unchanged) and the
+# prepare listener is optional (do_mars_gateway_server.py).
+_PRECONNECT_MODE = preconnect_mode()
+_PRECONNECT_OPTIONAL = _PRECONNECT_MODE == 'auto'
+_PREPARE_TOKEN = gateway_prepare_token(_PRECONNECT_MODE)
+_PRECONNECT = bool(_PREPARE_TOKEN)
 _SLOTS = PreparedSlots(open_prepared_websocket) if _PRECONNECT else None
 # Bounds only the wait for response headers over a prepared socket, so a
 # stale one leaves time for the fresh-tunnel fallback to dial.
@@ -570,12 +575,13 @@ prepare_app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
 @prepare_app.post('/prepare/{sandbox_id}')
 async def prepare_preconnect(request: Request, sandbox_id: str):
-    if _SLOTS is None:
+    slots = _SLOTS
+    if slots is None:
         raise HTTPException(404)
     if not valid_prepare_token(request.headers.get(PREPARE_TOKEN_HEADER), _PREPARE_TOKEN):
         raise HTTPException(401)
     row = await authorize(sandbox_id, 8000, request.headers.get('x-session-api-key'))
-    outcome = _SLOTS.offer(
+    outcome = slots.offer(
         sandbox_id,
         row.provider_resource_id,
         row.session_api_key_hash,
@@ -590,3 +596,14 @@ async def prepare_preconnect(request: Request, sandbox_id: str):
 async def close_preconnect() -> None:
     if _SLOTS is not None:
         await _SLOTS.aclose()
+
+
+async def disable_preconnect(exc: BaseException | None = None) -> None:
+    """Auto mode: the optional prepare listener is unavailable, so turn
+    preconnect off for this process. Requests already use the normal transport
+    whenever no slot exists; the public app is never affected."""
+    global _SLOTS, _PRECONNECT
+    slots, _SLOTS, _PRECONNECT = _SLOTS, None, False
+    log_setup_unavailable(exc)
+    if slots is not None:
+        await slots.aclose()

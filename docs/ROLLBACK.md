@@ -10,6 +10,7 @@
 
 ## Procedure
 
+0. **Cross-version rollback is manual.** Each installer operates only directories created by its own package version: the `1.88.0-mars3` installer cannot operate a `mars2` install directory and the `mars2` installer cannot operate a `mars3` one, and nothing migrates installer state, volumes or data between them. To roll a site back across versions, run it manually with an image and the Compose files (or chart and post-renderer) from the same version. The previous preconnect-capable image starts in normal mode with this package's settings. Images from before gateway preconnect (such as `v1.88.0-mars2`) lack its launcher: first disable preconnect (installer: `DO_MARS_GATEWAY_PRECONNECT=false` in `site.env`, then `check --stage mars` and `up --mars`; Helm and manual Compose: [Disable or roll back](GATEWAY_PRECONNECT.md#disable-or-roll-back)), then roll back the image together with its matching configuration.
 1. **Drain MARS work:**
    - Disable the MARS automations.
    - Let runs finish, or cancel them.

@@ -43,6 +43,7 @@ OPERATIONS = frozenset(
         'gateway.ws',
         'gateway.prepare',
         'gateway.prepare_use',
+        'gateway.prepare_setup',
         'idle.probe',
         'health.probe',
     }
@@ -74,6 +75,7 @@ PREPARE_OUTCOMES = frozenset(
         'miss_failed',
         'miss_mismatch',
         'stale_fallback',
+        'unavailable',
     }
 )
 METHODS = frozenset({'GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'})

@@ -13,11 +13,11 @@ This document gives the exact commands of the staged setup tool `installer/mars_
 
 | Item | Value |
 |---|---|
-| Package version | `1.88.0-mars2` |
+| Package version | `1.88.0-mars3` |
 | Enterprise | 1.88.0, commit `c6191be5fb66e5ed6472062d9f6a554b58570d97` |
 | Stock Compose | `https://raw.githubusercontent.com/OpenHands/enterprise/c6191be5fb66e5ed6472062d9f6a554b58570d97/docker-compose.yml`, 9539 bytes, SHA256 `d17ec0f72978b50f0d1df666e9ad8c2e7cdd9b2938601b52b3a4dcfb97d7ac55` |
 | Stock images (baseline) | `APP_IMAGE` / `AUTOMATION_IMAGE` set to the digests in `docker/*.Dockerfile` |
-| Local MARS images | `openhands-enterprise-mars:1.88.0-mars2`, `openhands-automation-mars:1.30.0-mars2` (no registry; never pushed) |
+| Local MARS images | `openhands-enterprise-mars:1.88.0-mars3`, `openhands-automation-mars:1.30.0-mars3` (no registry; never pushed) |
 | Migrations | base `213`, package `do_mars_001` |
 | Sandbox cap | 10 per identity (not configurable here) |
 
@@ -39,11 +39,15 @@ The same values are hard-coded in `mars_setup.py`, and every command refuses a l
 <dir>/secrets/do_team_token          empty: put your DO token here with your editor
 <dir>/secrets/session_signing_key    generated (64 characters)
 <dir>/secrets/init_api_key           generated; must match OH_SECRET_KEY in your MARS config
+<dir>/secrets/gateway_prepare_token  generated; dedicated gateway preconnect credential (optional)
+<dir>/compose/docker-compose.mars-preconnect.yml   preconnect overlay (copied from compose/; used only when eligible)
 ```
 
 Re-running `init` with the same arguments keeps every existing file, including secrets, byte for byte. Different origins, ports or project name are refused. Later commands take `--dir` only. They refuse a copied or moved directory (`state.json` records the absolute path) and an install created by another package version.
 
-`site.env` keys: `APP_ORIGIN`, `RUNTIME_ORIGIN` (different public `https://host` origins, no port or path), `DO_MARS_CONFIG_ID` (UUID; may be empty until `--stage mars`), `APP_PORT`, `MARS_GATEWAY_HOST_PORT`. The optional keys are `ENABLE_POSTHOG_ANALYTICS`, `POSTHOG_CLIENT_KEY`, `DO_MARS_SESSION_TTL_SECONDS`, `AUTOMATION_RUN_KEY_TTL_SECONDS` and `OH_SANDBOX_LIFECYCLE_IDLE_SECONDS`. Unknown keys are refused.
+`site.env` keys: `APP_ORIGIN`, `RUNTIME_ORIGIN` (different public `https://host` origins, no port or path), `DO_MARS_CONFIG_ID` (UUID; may be empty until `--stage mars`), `APP_PORT`, `MARS_GATEWAY_HOST_PORT`. The optional keys are `ENABLE_POSTHOG_ANALYTICS`, `POSTHOG_CLIENT_KEY`, `DO_MARS_SESSION_TTL_SECONDS`, `AUTOMATION_RUN_KEY_TTL_SECONDS` and `OH_SANDBOX_LIFECYCLE_IDLE_SECONDS`, plus the warm-pool, Canvas and `DO_MARS_GATEWAY_PRECONNECT` (`auto` default, `true`, `false`) keys. Unknown keys are refused.
+
+Gateway preconnect is added at `--stage mars` only when `DO_MARS_POOL_ENABLED=true` and `secrets/gateway_prepare_token` is a regular file of at least 32 bytes, readable by uid/gid 42420 and not world-accessible (checked with `stat()` only). In `auto` a failed condition is a warning and preconnect stays off; with `true` it is a failure; `false` always keeps it off. `private/compose.env` always records the chosen mode as `DO_MARS_GATEWAY_PRECONNECT_MODE` and keeps `DO_MARS_GATEWAY_PRECONNECT` a boolean (`true` only for an explicit opt-in), so earlier images start in normal mode.
 
 ## Commands
 
@@ -85,8 +89,8 @@ python3 installer/mars_setup.py render-env-spec --dir "$DIR"
 # 7. Gateway read permissions (manual; the tool only checks). mars-gateway runs as uid/gid 42420.
 #    Keep the directory owned by YOU (the installer user); change only its group.
 sudo chgrp 42420 "$DIR/secrets" && chmod 0750 "$DIR/secrets"
-sudo chown root:42420 "$DIR/secrets/do_team_token" "$DIR/secrets/session_signing_key"
-sudo chmod 0640 "$DIR/secrets/do_team_token" "$DIR/secrets/session_signing_key"
+sudo chown root:42420 "$DIR/secrets/do_team_token" "$DIR/secrets/session_signing_key" "$DIR/secrets/gateway_prepare_token"
+sudo chmod 0640 "$DIR/secrets/do_team_token" "$DIR/secrets/session_signing_key" "$DIR/secrets/gateway_prepare_token"
 # init_api_key stays yours with mode 0600 (read only by app/worker, which run as root).
 
 # 8. Activation readiness, then explicit activation with your two attestations.
@@ -147,7 +151,7 @@ Setting the role while the database is still at `213` is refused.
 python3 installer/mars_release.py sums --check            # source SHA256SUMS == manifest files
 python3 installer/mars_release.py build --out /tmp/mars-release            # git checkout: HEAD recorded, verified
 python3 installer/mars_release.py build --out /tmp/mars-release --source-commit <40-hex>   # no git: declared
-python3 installer/mars_release.py verify /tmp/mars-release/openhands-enterprise-mars-1.88.0-mars2.zip
+python3 installer/mars_release.py verify /tmp/mars-release/openhands-enterprise-mars-1.88.0-mars3.zip
 ```
 
 How the builder selects and writes files:

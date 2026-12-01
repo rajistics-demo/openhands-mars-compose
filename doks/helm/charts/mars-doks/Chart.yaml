@@ -8,7 +8,7 @@ description: >-
   package's two additive migrations. No sandbox containers run in-cluster;
   sandboxes are DigitalOcean MARS VMs reached through the gateway.
 type: application
-version: 0.1.0
+version: 0.2.0
 appVersion: "1.97.1"
 keywords:
   - openhands

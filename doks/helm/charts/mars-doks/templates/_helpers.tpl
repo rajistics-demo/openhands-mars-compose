@@ -123,6 +123,33 @@ mars_team_token / mars_session_signing_key / mars_init_api_key.
   readOnly: true
 {{- end -}}
 
+{{/*
+Effective gateway preconnect: "off", "auto" or "true". auto is on only for an
+explicitly enabled warm pool, one gateway replica and a configured dedicated
+prepare Secret; explicit false always wins.
+*/}}
+{{- define "mars-doks.preconnectMode" -}}
+{{- $p := .Values.gatewayPreconnect | default dict -}}
+{{- $raw := lower (toString (hasKey $p "enabled" | ternary $p.enabled "auto")) -}}
+{{- if or (eq $raw "auto") (eq $raw "<nil>") -}}
+{{- $pool := eq (toString .Values.doMars.pool.enabled) "true" -}}
+{{- $single := eq (int (.Values.replicaCount.gateway | default 1)) 1 -}}
+{{- if and $pool $single $p.existingSecret -}}auto{{- else -}}off{{- end -}}
+{{- else if eq $raw "true" -}}true
+{{- else if eq $raw "false" -}}off
+{{- else -}}
+{{- fail "gatewayPreconnect.enabled must be auto, true or false" -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "mars-doks.preconnectEndpointName" -}}
+{{- $name := printf "%s-endpoint" .Values.gatewayPreconnect.existingSecret -}}
+{{- if gt (len $name) 253 -}}
+{{- fail "gatewayPreconnect.existingSecret is too long to derive its -endpoint ConfigMap name" -}}
+{{- end -}}
+{{- $name -}}
+{{- end -}}
+
 {{- define "mars-doks.preconnectGuard" -}}
 {{- $port := int (.Values.gatewayPreconnect.port | default 8101) -}}
 {{- if or (lt $port 1024) (gt $port 65535) (eq $port 8100) -}}
@@ -132,7 +159,7 @@ mars_team_token / mars_session_signing_key / mars_init_api_key.
 {{- fail "gatewayPreconnect.enabled requires replicaCount.gateway: 1 (no multi-replica prepare-to-owner routing; see docs/GATEWAY_PRECONNECT.md)" -}}
 {{- end -}}
 {{- if not .Values.gatewayPreconnect.existingSecret -}}
-{{- fail "gatewayPreconnect.existingSecret is required when gatewayPreconnect.enabled" -}}
+{{- fail "gatewayPreconnect.existingSecret is required when gatewayPreconnect.enabled is true" -}}
 {{- end -}}
 {{- if eq .Values.gatewayPreconnect.existingSecret .Values.secrets.existingSecret -}}
 {{- fail "gatewayPreconnect.existingSecret must be a dedicated Secret, not secrets.existingSecret" -}}

@@ -7,10 +7,18 @@ authenticated, body-less ``GET /{sandbox_id}/8000/alive`` handled by the same
 gateway process may consume that socket instead of dialing. Every other
 request, and every miss, uses the normal fresh tunnel unchanged.
 
-Disabled unless ``DO_MARS_GATEWAY_PRECONNECT=true``; nothing else is read
-while disabled. Enabling requires a dedicated operator secret
-``DO_MARS_GATEWAY_PREPARE_TOKEN`` (``_FILE`` supported) that must not reuse
-provider or key material.
+The mode is ``DO_MARS_GATEWAY_PRECONNECT_MODE`` when set (non-empty), else
+the legacy ``DO_MARS_GATEWAY_PRECONNECT`` (unset means ``false``). Packaging
+keeps the legacy setting ``true``/``false``/unset, which earlier
+preconnect-capable images parse as a boolean, and signals default activation
+only through ``DO_MARS_GATEWAY_PRECONNECT_MODE=auto``, which those images
+ignore. ``false`` reads nothing. ``true`` is the explicit opt-in: a missing or
+invalid setting fails startup. ``auto`` is optional: a missing, unreadable or
+invalid setting only leaves preconnect off and never affects the public
+gateway or a claim; it is resolved once at process startup, so configuration
+changes take effect on the next rollout. Enabling requires a
+dedicated operator secret ``DO_MARS_GATEWAY_PREPARE_TOKEN`` (``_FILE``
+supported) that must not reuse provider or key material.
 """
 
 import asyncio
@@ -31,8 +39,12 @@ from openhands.app_server.sandbox.do_mars_secrets import read_secret
 from openhands.app_server.sandbox.do_mars_tunnel import PreparedWebSocket
 
 PRECONNECT_ENV = 'DO_MARS_GATEWAY_PRECONNECT'
+PRECONNECT_MODE_ENV = 'DO_MARS_GATEWAY_PRECONNECT_MODE'
 PREPARE_TOKEN_SECRET = 'DO_MARS_GATEWAY_PREPARE_TOKEN'
 PREPARE_URL_ENV = 'DO_MARS_GATEWAY_PREPARE_URL'
+# Auto mode only: optional availability marker (a file published by the gateway
+# release). Only its presence is used; its contents never choose a destination.
+PREPARE_AVAILABLE_FILE_ENV = 'DO_MARS_GATEWAY_PREPARE_AVAILABLE_FILE'
 PREPARE_TOKEN_HEADER = 'X-Mars-Gateway-Prepare-Token'
 DEFAULT_PREPARE_PORT = 8101
 SLOT_TTL_SECONDS = 15.0
@@ -40,6 +52,9 @@ OPEN_TIMEOUT_SECONDS = 10.0
 MAX_SLOTS = 16
 CLIENT_TIMEOUT_SECONDS = 2.0
 CLIENT_MAX_IN_FLIGHT = 32
+PRECONNECT_MODES = ('true', 'false', 'auto')
+# Failures that make an optional (auto) preconnect setting unusable.
+_SETUP_ERRORS = (OSError, KeyError, ValueError, UnicodeError)
 _MIN_TOKEN_LENGTH = 32
 _OTHER_SECRETS = (
     'DO_MARS_TEAM_TOKEN',
@@ -48,11 +63,17 @@ _OTHER_SECRETS = (
 )
 
 
+def preconnect_mode() -> str:
+    name = PRECONNECT_MODE_ENV if os.environ.get(PRECONNECT_MODE_ENV, '').strip() else PRECONNECT_ENV
+    raw = os.environ.get(name, 'false').strip().lower()
+    if raw not in PRECONNECT_MODES:
+        raise ValueError(f'{name} must be true, false or auto')
+    return raw
+
+
 def preconnect_enabled() -> bool:
-    raw = os.environ.get(PRECONNECT_ENV, 'false').strip().lower()
-    if raw not in ('true', 'false'):
-        raise ValueError(f'{PRECONNECT_ENV} must be true or false')
-    return raw == 'true'
+    """Explicit opt-in only; ``auto`` is resolved by ``gateway_prepare_token``."""
+    return preconnect_mode() == 'true'
 
 
 def read_prepare_token() -> str:
@@ -66,6 +87,32 @@ def read_prepare_token() -> str:
         if hmac.compare_digest(token.encode(), read_secret(name).encode()):
             raise ValueError(f'{PREPARE_TOKEN_SECRET} must not reuse {name}')
     return token
+
+
+def log_setup_unavailable(exc: BaseException | None) -> None:
+    log_prepare_outcome(
+        'gateway.prepare_setup',
+        'unavailable',
+        level=logging.WARNING,
+        error_class=error_class(exc),
+    )
+
+
+def gateway_prepare_token(mode: str) -> str:
+    """Gateway side: the prepare token, or '' when preconnect stays off.
+
+    ``true`` raises on any problem (explicit opt-in fails fast). ``auto``
+    logs one bounded record, never the token or its path, and returns ''.
+    """
+    if mode == 'false':
+        return ''
+    if mode == 'true':
+        return read_prepare_token()
+    try:
+        return read_prepare_token()
+    except _SETUP_ERRORS as exc:
+        log_setup_unavailable(exc)
+        return ''
 
 
 def valid_prepare_token(supplied: str | None, expected: str) -> bool:
@@ -260,9 +307,25 @@ class GatewayPrepareClient:
 
     @classmethod
     def from_env(cls) -> 'GatewayPrepareClient | None':
-        if not preconnect_enabled():
+        """Read once at app startup; claims never read configuration files."""
+        mode = preconnect_mode()
+        if mode == 'false':
             return None
-        return cls(os.environ[PREPARE_URL_ENV], read_prepare_token())
+        if mode == 'true':
+            return cls(read_secret(PREPARE_URL_ENV), read_prepare_token())
+        # auto: the destination is only the deployment-controlled env value
+        # (``_FILE`` and any mounted payload are ignored, so a changed file
+        # cannot redirect the token or session key). The optional marker file
+        # only advertises that the gateway release has preconnect on.
+        try:
+            origin = os.environ[PREPARE_URL_ENV]
+            marker = os.environ.get(PREPARE_AVAILABLE_FILE_ENV)
+            if marker and not os.path.isfile(marker):
+                raise FileNotFoundError('prepare listener not advertised')
+            return cls(origin, read_prepare_token())
+        except _SETUP_ERRORS as exc:
+            log_setup_unavailable(exc)
+            return None
 
     def fire(self, sandbox_id: str, session_api_key: str) -> None:
         if len(self._tasks) >= self._max_in_flight:
