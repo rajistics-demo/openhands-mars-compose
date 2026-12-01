@@ -299,3 +299,18 @@ preconnect (such as the published `v1.88.0-mars2` ZIP) have no
 `do_mars_gateway_server` launcher: when crossing that boundary, roll back the
 image and the packaging (Compose files or chart and post-renderer) together,
 after disabling preconnect as above. See also [ROLLBACK.md](ROLLBACK.md).
+
+## Related: shared warm-pool init tunnel (experimental, default off)
+
+`DO_MARS_INIT_TUNNEL_REUSE=true` on the app processes (`true` or `false`;
+default `false`) makes a warm-pool claim send its existing `GET /api/init`
+and authenticated `POST /api/init` over one provider WebSocket and one
+keep-alive loopback TCP connection, owned by that claim. It is meant for a
+matched A/B with the same image; cold creates and the flag-off path are
+unchanged, as are the init checks, POST authentication, gateway preconnect
+and `/alive`. If the shared connection is gone before a request is written,
+that request uses a fresh tunnel as before (`do_mars.init_tunnel_fresh`). A
+POST that may have been sent is never replayed: it fails like any other
+unconfirmed init and the claim is cleaned up. When both requests share the
+transport the app logs one `do_mars.init_tunnel_shared` record, which
+carries no IDs, URLs or keys. On Helm, set it in the OpenHands values `env`.

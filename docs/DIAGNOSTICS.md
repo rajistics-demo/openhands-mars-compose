@@ -18,7 +18,11 @@ Because these records carry no identifiers, correlate them with Enterprise state
 | `do_mars.control_transport_error` | DO control API request that got no response | `operation`, `method`, `error_class` |
 | `do_mars.delete_unconfirmed` | Enterprise delete that returns 503 (`SandboxDeleteRetryError`) | `reason` = `control_error` (+`error_class`), `confirmation_timeout` (+ last `provider_status`) or `unresolved_intent` |
 | `do_mars.cleanup_after_init_failure_failed` | Best-effort delete after a failed create or init | `operation`, `error_class` |
-| `do_mars.init_failed` | Deferred `/api/init` probe or post | `operation` (`init.probe\|init.post`), `reason` (`bad_status\|not_dormant`), `status_code` |
+| `do_mars.init_failed` | Deferred `/api/init` probe or post | `operation` (`init.probe\|init.post`), `reason` (`bad_status\|not_dormant\|not_ready`), `status_code` |
+| `do_mars.init_tunnel_shared` / `do_mars.init_tunnel_fresh` | Warm init with `DO_MARS_INIT_TUNNEL_REUSE` | `operation`, `reason`, `error_class` |
+| `do_mars.init_single_post` | Warm init with `DO_MARS_WARM_SINGLE_INIT_POST` succeeded | `operation` (`init.post`) |
+| `do_mars.warm_ready_reused` / `do_mars.warm_ready_lookup` | `DO_MARS_WARM_REUSE_READY` outcome | `operation` (`session.ready`), `reason` (`stale\|mismatch\|control_error`) |
+| `do_mars.warm_quota_fast_path` / `do_mars.warm_quota_checked` | `DO_MARS_WARM_QUOTA_FAST_PATH` outcome | `operation` (`quota.admission`), `reason` (`near_cap\|control_error`), `error_class` |
 | `do_mars.idle_probe_failed` | Lifecycle idle probe | `reason` (`bad_status`+`status_code`, or `transport_error`+`error_class`) |
 | `do_mars.tunnel_ws_failed` | `tcp_forward` provider WebSocket | `phase` (`handshake\|stream`), `handshake_status`, `error_class` |
 | `do_mars.tunnel_ws_closed` | Provider WebSocket closed abnormally, or sent a TEXT/ERROR frame | `phase`, `close_code` or `frame_type` (only the type; the frame content is never logged) |

@@ -59,7 +59,18 @@ from openhands.app_server.sandbox.do_mars_preview import (
 )
 from openhands.app_server.sandbox.do_mars_secrets import read_secret
 from openhands.app_server.sandbox.do_mars_spec_service import DoMarsSpecInfo
-from openhands.app_server.sandbox.do_mars_tunnel import tunnel_http_request
+from openhands.app_server.sandbox.do_mars_warm import (
+    admission_is_noop,
+    ready_reuse_reason,
+    single_post_ready,
+)
+from openhands.app_server.sandbox.do_mars_tunnel import (
+    SharedTunnel,
+    TunnelHttpResponse,
+    shared_or_fresh_request,
+    shared_tunnel,
+    tunnel_http_request,
+)
 from openhands.app_server.sandbox.managed_sandbox_service import (
     ManagedSandboxService,
     ManagedSandboxServiceInjector,
@@ -83,6 +94,7 @@ from openhands.app_server.sandbox.sandbox_spec_service import (
     resolve_sandbox_spec,
 )
 from openhands.app_server.sandbox.sandbox_store import (
+    LifecycleState,
     StoredSandbox,
     get_credential_org_id,
     get_stored_sandbox_by_session_api_key,
@@ -121,6 +133,19 @@ def _status_for(session: DoMarsSession | None) -> SandboxStatus:
     return SandboxStatus.ERROR
 
 
+def _env_flag(name: str) -> bool:
+    """Strict, default-off boolean app flag."""
+    raw = os.environ.get(name, 'false').strip().lower()
+    if raw not in ('true', 'false'):
+        raise ValueError(f'{name} must be true or false')
+    return raw == 'true'
+
+
+def _init_tunnel_reuse_from_env() -> bool:
+    return _env_flag('DO_MARS_INIT_TUNNEL_REUSE')
+
+
+
 @dataclass
 class DoMarsSandboxService(ManagedSandboxService):
     backend: ClassVar[str] = DO_MARS_BACKEND
@@ -141,6 +166,14 @@ class DoMarsSandboxService(ManagedSandboxService):
     # ``DO_MARS_POOL_ENABLED=true`` for this exact spec.
     pool_config: DoMarsPoolConfig | None = None
     gateway_prepare: GatewayPrepareClient | None = None
+    # DO_MARS_INIT_TUNNEL_REUSE (default off): warm-pool init only.
+    init_tunnel_reuse: bool = False
+    # Independent default-off warm-create flags (see start_sandbox and
+    # _start_sandbox_from_pool): DO_MARS_WARM_REUSE_READY,
+    # DO_MARS_WARM_QUOTA_FAST_PATH, DO_MARS_WARM_SINGLE_INIT_POST.
+    warm_reuse_ready: bool = False
+    warm_quota_fast_path: bool = False
+    warm_single_init_post: bool = False
 
     def exposed_urls(self, row: StoredSandbox) -> list[ExposedUrl]:
         urls = [
@@ -173,15 +206,22 @@ class DoMarsSandboxService(ManagedSandboxService):
         return await self.do.get_session(row.provider_resource_id)
 
     async def as_info(
-        self, row: StoredSandbox, *, tolerate_status_failure: bool = False
+        self,
+        row: StoredSandbox,
+        *,
+        tolerate_status_failure: bool = False,
+        observed: DoMarsSession | None = None,
     ) -> SandboxInfo:
+        """``observed`` is only ever a just-verified READY observation of this
+        row's VM from the same warm create (_warm_ready_info); every other
+        caller reads the provider."""
         status_detail = None
         if not row.provider_resource_id:
             status = SandboxStatus.STARTING
             status_detail = 'DigitalOcean MARS session create has not resolved yet'
         else:
             try:
-                session = await self._get_session(row)
+                session = observed if observed is not None else await self._get_session(row)
             except SandboxError:
                 if not tolerate_status_failure:
                     raise
@@ -368,13 +408,20 @@ class DoMarsSandboxService(ManagedSandboxService):
             raise SandboxError(
                 'DigitalOcean MARS init key and HTTPS callback URL are required'
             )
-        await self.pause_old_sandboxes(self.max_num_sandboxes - 1)
-
-        if (
+        pool_match = bool(
             self.pool_config
             and self.pool_config.enabled
             and self.pool_config.sandbox_spec_id == spec.id
-        ):
+        )
+        # DO_MARS_WARM_QUOTA_FAST_PATH skips the admission pass only when a
+        # cheap scoped row count proves it would pause nothing; otherwise, and
+        # always with the flag off, it runs first exactly as before.
+        admitted = False
+        if not (pool_match and self.warm_quota_fast_path and await self._admission_is_noop()):
+            await self.pause_old_sandboxes(self.max_num_sandboxes - 1)
+            admitted = True
+
+        if pool_match:
             claimed = await self._start_sandbox_from_pool(
                 spec, sandbox_id, started_by, extra_env, user, org
             )
@@ -385,6 +432,9 @@ class DoMarsSandboxService(ManagedSandboxService):
             # claim_one's ``states`` docstring): fall through to the exact
             # unmodified create path below, same as if the pool were
             # disabled.
+        if not admitted:
+            # A pool miss keeps the cold path's admission check.
+            await self.pause_old_sandboxes(self.max_num_sandboxes - 1)
 
         sid = sandbox_id or secrets.token_hex(16)
         name = f'oh-{sid}'
@@ -450,6 +500,90 @@ class DoMarsSandboxService(ManagedSandboxService):
                     )
             raise
         return await self.as_info(row)
+
+    async def _admission_is_noop(self) -> bool:
+        """True only when ``pause_old_sandboxes(max_num_sandboxes - 1)`` is
+        provably a no-op: the same user/backend-scoped rows it pages through
+        (search_stored_sandboxes, the helper search_sandboxes uses), counted
+        raw regardless of status, fit on one page and number fewer than
+        ``max_num_sandboxes - 1``. Raw rows bound the RUNNING ones from above.
+        Not atomic admission: like the existing check, concurrent creates are
+        not serialized. Any doubt returns False (run the normal check)."""
+        try:
+            page = await search_stored_sandboxes(
+                self.db_session, self.user_context, self.backend, None, self.max_num_sandboxes
+            )
+        except Exception as exc:  # noqa: BLE001 - uncertain: use the normal check
+            log_diagnostic(
+                'do_mars.warm_quota_checked',
+                level=logging.INFO,
+                operation='quota.admission',
+                reason='control_error',
+                error_class=error_class(exc),
+            )
+            return False
+        if admission_is_noop(len(page.items), page.next_page_id is not None, self.max_num_sandboxes):
+            log_diagnostic(
+                'do_mars.warm_quota_fast_path', level=logging.INFO, operation='quota.admission'
+            )
+            return True
+        log_diagnostic(
+            'do_mars.warm_quota_checked',
+            level=logging.INFO,
+            operation='quota.admission',
+            reason='near_cap',
+        )
+        return False
+
+    async def _warm_ready_info(
+        self,
+        row: StoredSandbox,
+        session: DoMarsSession,
+        provider_resource_id: str,
+        ready_at: float,
+    ) -> SandboxInfo | None:
+        """DO_MARS_WARM_REUSE_READY: this warm create's own READY observation
+        of the exact VM it just initialized, if fresh and the committed row
+        still names that VM, key and RUNNING; else None (normal lookup)."""
+        from sqlalchemy import select
+
+        current = None
+        try:
+            current = (
+                await self.db_session.execute(
+                    select(
+                        StoredSandbox.provider_resource_id,
+                        StoredSandbox.session_api_key_hash,
+                        StoredSandbox.lifecycle_state,
+                    ).where(
+                        StoredSandbox.id == row.id,
+                        StoredSandbox.backend == self.backend,
+                    )
+                )
+            ).first()
+        except Exception:  # noqa: BLE001 - uncertain: normal lookup
+            reason = 'control_error'
+        else:
+            reason = ready_reuse_reason(
+                observed_id=session.id,
+                observed_status=session.status,
+                expected_id=provider_resource_id,
+                row_provider_id=row.provider_resource_id,
+                age_seconds=asyncio.get_running_loop().time() - ready_at,
+                current=current,
+                key_hash=row.session_api_key_hash,
+                running=LifecycleState.RUNNING,
+            )
+        if reason is not None:
+            log_diagnostic(
+                'do_mars.warm_ready_lookup',
+                level=logging.INFO,
+                operation='session.ready',
+                reason=reason,
+            )
+            return None
+        log_diagnostic('do_mars.warm_ready_reused', level=logging.INFO, operation='session.ready')
+        return await self.as_info(row, observed=session)
 
     async def _start_sandbox_from_pool(
         self,
@@ -552,11 +686,20 @@ class DoMarsSandboxService(ManagedSandboxService):
             await self.db_session.commit()
 
             session = await self.wait_ready(slot.provider_resource_id)
+            ready_at = asyncio.get_running_loop().time()
             if self.gateway_prepare is not None:
                 # Best effort and non-blocking: the provider handshake overlaps
                 # init, and a miss only means the first /alive dials normally.
                 self.gateway_prepare.fire(row.id, key)
-            await self._init_agent_server(row, session, spec, extra_env)
+            # Single POST supersedes the shared transport for this init only.
+            await self._init_agent_server(
+                row,
+                session,
+                spec,
+                extra_env,
+                reuse_tunnel=self.init_tunnel_reuse and not self.warm_single_init_post,
+                single_post=self.warm_single_init_post,
+            )
         except BaseException:
             if row.provider_resource_id:
                 try:
@@ -571,6 +714,12 @@ class DoMarsSandboxService(ManagedSandboxService):
                         error_class=error_class(cleanup_exc),
                     )
             raise
+        if self.warm_reuse_ready:
+            info = await self._warm_ready_info(
+                row, session, slot.provider_resource_id, ready_at
+            )
+            if info is not None:
+                return info
         return await self.as_info(row)
 
     async def _init_agent_server(
@@ -579,16 +728,64 @@ class DoMarsSandboxService(ManagedSandboxService):
         session: DoMarsSession,
         spec: DoMarsSpecInfo,
         extra_env: dict[str, str] | None,
+        *,
+        reuse_tunnel: bool = False,
+        single_post: bool = False,
     ) -> None:
         tunnel_url = self.do.port_forward_url(session.id, 8000)
-        probe = await tunnel_http_request(
+        if single_post:
+            await self._init_single_post(tunnel_url, row, spec, extra_env)
+            return
+        if not reuse_tunnel:
+            await self._init_over(tunnel_url, None, row, spec, extra_env)
+            return
+        async with shared_tunnel(tunnel_url, self.do_bearer_token) as shared:
+            await self._init_over(tunnel_url, shared, row, spec, extra_env)
+
+    async def _init_request(
+        self,
+        tunnel_url: str,
+        shared: SharedTunnel | None,
+        fresh: list[str],
+        method: str,
+        headers: dict[str, str],
+        body: bytes = b'',
+    ) -> TunnelHttpResponse:
+        if shared is None:
+            return await tunnel_http_request(
+                tunnel_url,
+                do_bearer_token=self.do_bearer_token,
+                http_host='localhost',
+                method=method,
+                path='/api/init',
+                headers=headers,
+                body=body,
+            )
+        response, used_shared = await shared_or_fresh_request(
+            shared,
             tunnel_url,
             do_bearer_token=self.do_bearer_token,
             http_host='localhost',
-            method='GET',
+            method=method,
             path='/api/init',
-            headers={},
+            headers=headers,
+            body=body,
+            operation='init.probe' if method == 'GET' else 'init.post',
         )
+        if not used_shared:
+            fresh.append(method)
+        return response
+
+    async def _init_over(
+        self,
+        tunnel_url: str,
+        shared: SharedTunnel | None,
+        row: StoredSandbox,
+        spec: DoMarsSpecInfo,
+        extra_env: dict[str, str] | None,
+    ) -> None:
+        fresh: list[str] = []
+        probe = await self._init_request(tunnel_url, shared, fresh, 'GET', {})
         if probe.status_code != 200:
             log_diagnostic(
                 'do_mars.init_failed',
@@ -603,6 +800,40 @@ class DoMarsSandboxService(ManagedSandboxService):
             )
             raise SandboxError('DO MARS Agent Server init probe failed')
 
+        payload = self._init_payload(row, spec, extra_env)
+        response = await self._init_request(
+            tunnel_url,
+            shared,
+            fresh,
+            'POST',
+            {
+                'Content-Type': 'application/json',
+                'X-Init-API-Key': spec.init_api_key.get_secret_value(),
+            },
+            payload,
+        )
+        if shared is not None and not fresh:
+            # Both init requests used one provider WebSocket and one loopback
+            # TCP connection. Bounded fields only: no IDs, URLs or keys.
+            log_diagnostic(
+                'do_mars.init_tunnel_shared', level=logging.INFO, operation='init.post'
+            )
+        if response.status_code != 200:
+            log_diagnostic(
+                'do_mars.init_failed',
+                operation='init.post',
+                reason='bad_status',
+                status_code=response.status_code,
+            )
+            raise SandboxError('DO MARS Agent Server initialization failed')
+
+    def _init_payload(
+        self,
+        row: StoredSandbox,
+        spec: DoMarsSpecInfo,
+        extra_env: dict[str, str] | None,
+    ) -> bytes:
+        """The authenticated POST /api/init body, unchanged by any flag."""
         key = row.session_api_key.get_secret_value() if row.session_api_key else ''
         body = {
             'session_api_keys': [key],
@@ -634,27 +865,49 @@ class DoMarsSandboxService(ManagedSandboxService):
                 {'base_url': f'{self.callback_url.rstrip("/")}/api/v1/webhooks'}
             ],
         }
-        payload = json.dumps(body).encode()
+        return json.dumps(body).encode()
+
+    def _init_headers(self, spec: DoMarsSpecInfo) -> dict[str, str]:
+        return {
+            'Content-Type': 'application/json',
+            'X-Init-API-Key': spec.init_api_key.get_secret_value(),
+        }
+
+    async def _init_single_post(
+        self,
+        tunnel_url: str,
+        row: StoredSandbox,
+        spec: DoMarsSpecInfo,
+        extra_env: dict[str, str] | None,
+    ) -> None:
+        """DO_MARS_WARM_SINGLE_INIT_POST, claimed warm VMs only: the same
+        authenticated POST over one fresh tunnel, without the GET probe.
+
+        The Agent Server's deferred-init contract returns 200 with
+        ``{"state": "ready"}`` on success and 400 unless it was dormant, so
+        anything but an explicit ``ready`` fails closed. tunnel_http_request
+        never replays a POST, so an ambiguous one fails here and the caller's
+        existing cleanup deletes the VM.
+        """
         response = await tunnel_http_request(
             tunnel_url,
             do_bearer_token=self.do_bearer_token,
             http_host='localhost',
             method='POST',
             path='/api/init',
-            headers={
-                'Content-Type': 'application/json',
-                'X-Init-API-Key': spec.init_api_key.get_secret_value(),
-            },
-            body=payload,
+            headers=self._init_headers(spec),
+            body=self._init_payload(row, spec, extra_env),
         )
-        if response.status_code != 200:
+        reason = single_post_ready(response.status_code, response.body)
+        if reason is not None:
             log_diagnostic(
                 'do_mars.init_failed',
                 operation='init.post',
-                reason='bad_status',
+                reason=reason,
                 status_code=response.status_code,
             )
             raise SandboxError('DO MARS Agent Server initialization failed')
+        log_diagnostic('do_mars.init_single_post', level=logging.INFO, operation='init.post')
 
     async def _resume_at_provider(self, row: StoredSandbox) -> ProviderOutcome:
         if not row.provider_resource_id:
@@ -858,6 +1111,19 @@ class DoMarsSandboxServiceInjector(ManagedSandboxServiceInjector):
     # Same PrivateAttr pattern, resolved once here at startup: None when off;
     # with explicit true it fails fast without its URL or dedicated token; with
     # auto (do_mars_preconnect.py) any problem only leaves it None.
+    # Default off: DO_MARS_INIT_TUNNEL_REUSE=true makes warm-pool init send
+    # GET then POST /api/init over one shared tunnel (do_mars_tunnel.py).
+    _init_tunnel_reuse: bool = PrivateAttr(default_factory=_init_tunnel_reuse_from_env)
+    # Independent default-off warm-create flags, read once here.
+    _warm_reuse_ready: bool = PrivateAttr(
+        default_factory=lambda: _env_flag('DO_MARS_WARM_REUSE_READY')
+    )
+    _warm_quota_fast_path: bool = PrivateAttr(
+        default_factory=lambda: _env_flag('DO_MARS_WARM_QUOTA_FAST_PATH')
+    )
+    _warm_single_init_post: bool = PrivateAttr(
+        default_factory=lambda: _env_flag('DO_MARS_WARM_SINGLE_INIT_POST')
+    )
     _gateway_prepare: GatewayPrepareClient | None = PrivateAttr(
         default_factory=GatewayPrepareClient.from_env
     )
@@ -896,4 +1162,8 @@ class DoMarsSandboxServiceInjector(ManagedSandboxServiceInjector):
                 lifecycle=self.lifecycle,
                 pool_config=self._pool_config,
                 gateway_prepare=self._gateway_prepare,
+                init_tunnel_reuse=self._init_tunnel_reuse,
+                warm_reuse_ready=self._warm_reuse_ready,
+                warm_quota_fast_path=self._warm_quota_fast_path,
+                warm_single_init_post=self._warm_single_init_post,
             )

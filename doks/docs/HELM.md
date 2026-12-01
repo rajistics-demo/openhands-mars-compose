@@ -75,6 +75,27 @@ settings. To roll back to an image from before gateway preconnect, set
 the image together with the chart (`mars-doks` 0.1.0) and post-renderer from
 the same earlier revision.
 
+## Warm-start evaluation flags
+
+Four independent app flags, all default off, change only warm-pool claims.
+They are meant for a matched A/B with one built image: set them in the
+OpenHands values `env` (see `helm/values/warm-eval.values.example.yaml`),
+`helm upgrade` with the post-renderer as usual, and roll the app. Cold
+creates, gateway preconnect, the authenticated `/alive` check and quotas are
+unchanged.
+
+| Flag | Effect when `"true"` | Evidence in app logs |
+|---|---|---|
+| `DO_MARS_INIT_TUNNEL_REUSE` | `GET` then authenticated `POST /api/init` over one provider WebSocket and one keep-alive TCP connection; a request falls back to a fresh tunnel only when nothing of it was sent. | `do_mars.init_tunnel_shared` / `do_mars.init_tunnel_fresh` |
+| `DO_MARS_WARM_SINGLE_INIT_POST` | Only the authenticated `POST /api/init`, once, over one fresh tunnel; success requires 200 and `{"state": "ready"}` (the Agent Server deferred-init contract). Supersedes the shared transport for that init. A POST is never replayed; failures use the existing cleanup. | `do_mars.init_single_post`; failures `do_mars.init_failed` (`not_ready`/`bad_status`) |
+| `DO_MARS_WARM_REUSE_READY` | After a successful init, reuses this create's own READY observation of the same VM if at most 10 s old and the committed row still has that VM, this key and `running`; otherwise the normal provider lookup. Status, resume and other actions always read the provider. | `do_mars.warm_ready_reused` / `do_mars.warm_ready_lookup` (`stale`/`mismatch`/`control_error`) |
+| `DO_MARS_WARM_QUOTA_FAST_PATH` | For a create whose spec matches the enabled pool, skips the old-sandbox admission pass only when the user's scoped rows (counted raw) fit one page and are fewer than `max_num_sandboxes - 1`; at or near the cap, or uncertain, it runs as before. A pool miss runs it before the cold create. No cap changes; admission is not made atomic. | `do_mars.warm_quota_fast_path` / `do_mars.warm_quota_checked` (`near_cap`/`control_error`) |
+
+The records carry bounded fields only (no IDs, URLs or keys), and the
+outcome is in the message text. Measure Claim and Ready with the flags off
+and on against the same image and pool; these flags make no latency claim
+by themselves.
+
 ## Scope rule for `openhands-mars.values.yaml`
 
 `helm/values/openhands-mars.values.yaml` adds only what MARS itself

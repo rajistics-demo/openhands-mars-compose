@@ -13,4 +13,7 @@ overlay is actually applied to an Enterprise checkout).
 
 
 class SandboxError(Exception):
-    pass
+    # Mirrors the real constructor's optional status_code keyword.
+    def __init__(self, message: str = '', status_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code

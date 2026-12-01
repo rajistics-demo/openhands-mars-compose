@@ -54,6 +54,7 @@
 0644 enterprise/overlay/openhands/app_server/sandbox/do_mars_secrets.py
 0644 enterprise/overlay/openhands/app_server/sandbox/do_mars_spec_service.py
 0644 enterprise/overlay/openhands/app_server/sandbox/do_mars_tunnel.py
+0644 enterprise/overlay/openhands/app_server/sandbox/do_mars_warm.py
 0644 enterprise/patches/openhands_app_server_app_conversation_app_conversation_models.patch
 0644 enterprise/patches/openhands_app_server_app_conversation_live_status_app_conversation_service.patch
 0644 enterprise/patches/openhands_app_server_config.patch
@@ -69,9 +70,11 @@
 0644 enterprise/tests/unit/app_server/test_do_mars_gateway_lifecycle.py
 0644 enterprise/tests/unit/app_server/test_do_mars_gateway_preconnect.py
 0644 enterprise/tests/unit/app_server/test_do_mars_gateway_preconnect_auto.py
+0644 enterprise/tests/unit/app_server/test_do_mars_init_tunnel_reuse.py
 0644 enterprise/tests/unit/app_server/test_do_mars_lifecycle_idle_probe.py
 0644 enterprise/tests/unit/app_server/test_do_mars_package_fixes.py
 0644 enterprise/tests/unit/app_server/test_do_mars_startup_health_auth.py
+0644 enterprise/tests/unit/app_server/test_do_mars_warm_flags.py
 0644 enterprise/tests/unit/server/routes/test_service_run_key_expiry.py
 0644 evidence/llm-followup-completed.jpg
 0644 evidence/native-ten-completed.jpg

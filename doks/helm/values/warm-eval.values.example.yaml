@@ -1,0 +1,19 @@
+# EXAMPLE ONLY - isolated warm-start A/B on a disposable namespace, layered
+# with -f AFTER openhands-mars.values.yaml and your site values for the
+# OFFICIAL openhands chart (doks/docs/HELM.md "Warm-start evaluation flags").
+# Every flag is independent and default off; remove this file (or set the
+# flags to "false") to return to the normal behavior with the same image.
+# Enable and configure the same warm pool in both releases before using
+# these flags. This file does not control pool inventory or credentials.
+env:
+  # One provider WebSocket + one keep-alive TCP connection for GET then POST /api/init.
+  DO_MARS_INIT_TUNNEL_REUSE: "false"
+  # Single authenticated POST /api/init (no GET probe); supersedes the shared
+  # transport for that warm init. Requires an Agent Server that answers
+  # {"state": "ready"}; anything else fails the claim and deletes the VM.
+  DO_MARS_WARM_SINGLE_INIT_POST: "false"
+  # Reuse this create's own fresh READY observation of the same VM after init.
+  DO_MARS_WARM_REUSE_READY: "false"
+  # Skip the old-sandbox admission pass only when a scoped row count proves
+  # it pauses nothing; a pool miss still runs it.
+  DO_MARS_WARM_QUOTA_FAST_PATH: "false"

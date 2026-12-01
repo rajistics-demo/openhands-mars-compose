@@ -278,3 +278,163 @@ async def tunnel_http_request(
                     'MARS guest transport failed', status_code=502
                 ) from exc
             await asyncio.sleep(min(1.0, max(0.0, remaining)))
+
+
+class SharedTunnelUnavailable(Exception):
+    """The shared connection cannot carry this request and nothing was sent."""
+
+
+class SharedTunnel:
+    """Sequential requests over one keep-alive loopback TCP connection.
+
+    Used only by warm-pool init (``DO_MARS_INIT_TUNNEL_REUSE=true``). A
+    request either raises ``SharedTunnelUnavailable`` before anything was
+    written (the caller may use a fresh tunnel), or behaves like one bounded
+    ``tunnel_http_request`` attempt with no retry. After any failure the
+    tunnel is marked broken and refuses further requests.
+    """
+
+    def __init__(self, client: aiohttp.ClientSession | None, origin: str):
+        self._client = client
+        self._origin = origin
+        self.broken = False
+        # Set by the session's request-headers-sent trace. A failure before it
+        # fires means nothing of this request was written to the connection.
+        self.headers_sent = False
+
+    async def request(
+        self,
+        *,
+        http_host: str,
+        method: str,
+        path: str,
+        headers: dict[str, str],
+        body: bytes = b'',
+        timeout_seconds: float = DEFAULT_TUNNEL_TIMEOUT_SECONDS,
+    ) -> TunnelHttpResponse:
+        if self.broken:
+            raise SharedTunnelUnavailable()
+        assert self._client is not None
+        self.headers_sent = False
+        try:
+            async with self._client.request(
+                method,
+                self._origin + path,
+                headers={**headers, 'Host': http_host},
+                data=body or None,
+                allow_redirects=False,
+                timeout=aiohttp.ClientTimeout(total=timeout_seconds),
+            ) as response:
+                content = bytearray()
+                async for chunk in response.content.iter_chunked(65536):
+                    content.extend(chunk)
+                    if len(content) > 4 * 1024 * 1024:
+                        raise SandboxError('MARS guest response exceeds limit')
+                return TunnelHttpResponse(
+                    response.status, dict(response.headers), bytes(content)
+                )
+        except (aiohttp.ClientError, TimeoutError) as exc:
+            self.broken = True
+            if not self.headers_sent:
+                raise SharedTunnelUnavailable() from exc
+            raise
+        except BaseException:
+            self.broken = True
+            raise
+
+
+@asynccontextmanager
+async def shared_tunnel(websocket_url: str, token: str) -> AsyncIterator[SharedTunnel]:
+    """One provider WebSocket (``tcp_forward``) and one keep-alive client
+    connection to it, owned by one caller and closed on every exit path.
+
+    ``tcp_forward`` accepts a single loopback connection, so a second TCP
+    connection is refused before it is created: if the first was closed by
+    the peer, the next request raises ``SharedTunnelUnavailable`` unsent.
+    """
+    async with tcp_forward(websocket_url, token) as origin:
+        created = 0
+        tunnel = SharedTunnel(None, origin)
+
+        async def on_create(*_args) -> None:
+            nonlocal created
+            created += 1
+            if created > 1:
+                raise SharedTunnelUnavailable()
+
+        async def on_headers_sent(*_args) -> None:
+            tunnel.headers_sent = True
+
+        trace = aiohttp.TraceConfig()
+        trace.on_connection_create_start.append(on_create)
+        trace.on_request_headers_sent.append(on_headers_sent)
+        async with aiohttp.ClientSession(
+            connector=aiohttp.TCPConnector(limit=1),
+            trace_configs=[trace],
+            auto_decompress=False,
+        ) as client:
+            tunnel._client = client
+            yield tunnel
+
+
+async def shared_or_fresh_request(
+    shared: SharedTunnel,
+    websocket_url: str,
+    *,
+    do_bearer_token: str,
+    http_host: str,
+    method: str,
+    path: str,
+    headers: dict[str, str],
+    body: bytes = b'',
+    operation: str,
+) -> tuple[TunnelHttpResponse, bool]:
+    """One request over ``shared``, else a fresh ``tunnel_http_request``.
+
+    Falls back only when nothing was sent (shared tunnel broken, its
+    connection gone before the request was written, or a failure before the
+    request headers were written), or for an idempotent GET. A peer that
+    closes after the headers were written is still ambiguous (known race). A non-GET whose shared transport failed may have been sent: it is
+    never replayed, and fails like an unconfirmed ``tunnel_http_request``.
+    Returns the response and whether the shared transport carried it.
+    """
+    failure: BaseException | None = None
+    if not shared.broken:
+        try:
+            response = await shared.request(
+                http_host=http_host,
+                method=method,
+                path=path,
+                headers=headers,
+                body=body,
+            )
+            return response, True
+        except SharedTunnelUnavailable:
+            pass
+        except (aiohttp.ClientError, TimeoutError) as exc:
+            if method != 'GET':
+                log_diagnostic(
+                    'do_mars.tunnel_request_failed',
+                    method=method,
+                    reason='transport_error',
+                    error_class=error_class(exc),
+                    attempts=1,
+                )
+                raise SandboxError('MARS guest transport failed', status_code=502) from exc
+            failure = exc
+    log_diagnostic(
+        'do_mars.init_tunnel_fresh',
+        operation=operation,
+        reason='transport_error',
+        error_class=error_class(failure),
+    )
+    response = await tunnel_http_request(
+        websocket_url,
+        do_bearer_token=do_bearer_token,
+        http_host=http_host,
+        method=method,
+        path=path,
+        headers=headers,
+        body=body,
+    )
+    return response, False

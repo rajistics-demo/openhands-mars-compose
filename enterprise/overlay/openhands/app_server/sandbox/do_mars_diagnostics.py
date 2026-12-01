@@ -27,6 +27,16 @@ EVENTS = frozenset(
         'do_mars.gateway_guest_transport_error',
         'do_mars.gateway_guest_ws_failed',
         'do_mars.gateway_prepare',
+        # Warm-pool init with DO_MARS_INIT_TUNNEL_REUSE=true: event names
+        # carry the outcome so it survives message-only log formats.
+        'do_mars.init_tunnel_shared',
+        'do_mars.init_tunnel_fresh',
+        # Optional warm-create flags (default off); bounded fields only.
+        'do_mars.warm_ready_reused',
+        'do_mars.warm_ready_lookup',
+        'do_mars.warm_quota_fast_path',
+        'do_mars.warm_quota_checked',
+        'do_mars.init_single_post',
     }
 )
 OPERATIONS = frozenset(
@@ -37,6 +47,8 @@ OPERATIONS = frozenset(
         'session.pause',
         'session.resume',
         'session.delete',
+        'session.ready',
+        'quota.admission',
         'init.probe',
         'init.post',
         'gateway.http',
@@ -57,6 +69,10 @@ REASONS = frozenset(
         'not_dormant',
         'bad_status',
         'transport_error',
+        'not_ready',
+        'stale',
+        'mismatch',
+        'near_cap',
     }
 )
 # Optional gateway preconnect: one bounded record per prepare or use outcome.
