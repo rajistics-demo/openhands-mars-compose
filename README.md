@@ -1,10 +1,79 @@
 # OpenHands Enterprise on DigitalOcean MARS
 
-Run interactive OpenHands conversations and native Automation jobs in DigitalOcean MARS microVMs while keeping the Enterprise control plane on your own Docker Compose host. A standard native automation run gets one MARS VM; independent runs provide concurrency.
+Run interactive OpenHands conversations and native Automation jobs in DigitalOcean MARS microVMs while keeping the Enterprise control plane on your own Docker Compose host or Kubernetes cluster. A standard native automation run gets one MARS VM; independent runs provide concurrency.
 
-This repository supplies the MARS sandbox provider, authenticated runtime gateway, version-checked image patches and installation tools. **You use the official OpenHands Compose stack with this add-on. You do not need a copy of the original evaluation machine or its AWS configuration.** The host can be your own Linux machine on DigitalOcean, AWS or another provider.
+This repository supplies the MARS sandbox provider, authenticated runtime gateway, version-checked image patches and installation tools. Use the official OpenHands Compose stack or the official OpenHands Helm chart with this add-on. The control plane can run on DigitalOcean, AWS or another provider.
 
 The evaluated integration passed **1, 5 and 10 concurrent native jobs**, including persisted completion outcomes and automatic VM cleanup. See [results and screenshots](docs/VALIDATION.md). This is a version-pinned customer evaluation package; a real Gemini conversation and a post-reload follow-up also passed on one MARS VM. Broader LLM workloads, fresh customer onboarding and Kubernetes capacity remain qualification work.
+
+## Helm quick start for optimized warm starts
+
+Use GitHub `main`, OpenHands Enterprise **1.97.1**, Helm chart **0.119.0**,
+the `mars-doks` companion chart **0.2.0**, and Agent Server **1.58.2**.
+The optimized preset is opt-in. For a fresh site, install both releases with
+the pool disabled and verify the baseline first. Use the
+[Helm install guide](doks/docs/HELM.md) for the MARS environment, site values,
+and Secret setup. For an existing site, keep its release names, namespace,
+and site values.
+
+1. From the repository root, set `ENTERPRISE_IMAGE` to a new registry tag
+   your cluster can pull. Build and push the image.
+
+   ```sh
+   docker build -f doks/docker/enterprise.Dockerfile -t "$ENTERPRISE_IMAGE" .
+   docker push "$ENTERPRISE_IMAGE"
+   ```
+
+2. Set that image in both Helm releases. Enable the same warm pool in both
+   releases using the same MARS config ID and Sandbox Spec. The benchmark
+   used one gateway replica, four hot slots, zero paused reserve, and a pool
+   maximum of four. The benchmark allowed at least eight sandboxes per
+   user. Configure the dedicated gateway prepare Secret and the app's
+   internal prepare URL for
+   [gateway preconnect](docs/GATEWAY_PRECONNECT.md#enable-with-helm-single-gateway-replica).
+   Roll the companion release first, then the OpenHands release so the app
+   can see the gateway's preconnect availability marker when it starts.
+
+3. Add [`optimized.values.yaml`](doks/helm/values/optimized.values.yaml)
+   as the last values file on the **OpenHands** release. This single file
+   selects the settings used in the benchmark. Keep the MARS post-renderer
+   on the install or upgrade. These commands assume your namespace, base
+   values, and site values are already set. Export `MARS_SECRET_NAME` with
+   the name of the existing Kubernetes MARS provider Secret.
+
+   ```sh
+   helm upgrade --install "$MARS_RELEASE" ./doks/helm/charts/mars-doks \
+     -n "$NAMESPACE" --wait -f "$MARS_SITE_VALUES"
+
+   helm upgrade --install "$OPENHANDS_RELEASE" oci://ghcr.io/openhands/helm-charts/openhands \
+     -n "$NAMESPACE" --version 0.119.0 --wait \
+     -f "$OPENHANDS_BASE_VALUES" \
+     -f doks/helm/values/openhands-mars.values.yaml \
+     -f "$OPENHANDS_SITE_VALUES" \
+     -f doks/helm/values/optimized.values.yaml \
+     --post-renderer doks/helm/postrender/mount_mars_secrets.py
+   ```
+
+### Rerun the warm-start benchmark
+
+Use the same image, gateway and warm pool in both runs. For the baseline,
+substitute [`warm-eval.values.example.yaml`](doks/helm/values/warm-eval.values.example.yaml)
+for the last values file. Wait for four healthy pooled VMs before each
+four-request burst and confirm each measured request claimed a pooled VM.
+Report the initial warm-up burst separately. Gateway preconnect timed out
+during the first burst of our fresh-install smoke test.
+
+Start timing when you send `POST /api/v1/sandboxes`. **Claim** ends when the
+create call returns. **Ready** ends at the first successful authenticated
+`/alive`. Then run one test command and report its round-trip as **Exec**.
+
+| Fresh EKS Helm median | Claim | Ready | Exec |
+|---|---:|---:|---:|
+| Baseline, 12 verified warm starts | 2.41 s | 2.55 s | 0.74 s |
+| Optimized preset, 8 verified warm starts | **1.45 s** | **1.59 s** | 0.73 s |
+
+The benchmark time covers sandbox startup. Conversation startup includes
+additional application and model work.
 
 ## What the integration does
 
@@ -29,39 +98,6 @@ flowchart LR
 ```
 
 [Architecture and five integration seams](docs/INTEGRATION_SEAMS.md) explains how this follows the earlier E2B provider pattern and where MARS requires different behavior.
-
-## Warm-start latency
-
-To try gateway preconnect, build the updated Enterprise image from `main`
-and follow the [Compose or Helm upgrade steps](docs/GATEWAY_PRECONNECT.md#upgrade-from-main).
-The feature uses a warm pool and one gateway replica.
-
-**Upgrade and rollback.** This package (`1.88.0-mars3`, chart `mars-doks`
-0.2.0) signals default activation with `DO_MARS_GATEWAY_PRECONNECT_MODE` and
-keeps `DO_MARS_GATEWAY_PRECONNECT` a plain boolean, so the previous
-preconnect-capable image starts in normal mode with these settings.
-Rolling back further, to an image without gateway preconnect such as
-`v1.88.0-mars2`, means rolling back the image and the Compose or Helm
-packaging together; see [Disable or roll back](docs/GATEWAY_PRECONNECT.md#disable-or-roll-back).
-The benchmark below is unchanged by these packaging rules.
-
-| Benchmark | Claim | Ready | Exec |
-|---|---:|---:|---:|
-| Original OpenHands | 2.43 s | 3.60 s | 0.78 s |
-| DigitalOcean shim (original reported benchmark) | 1.06 s | 1.32 s | 2.15 s |
-| **Combined EKS experiment: gateway preconnect + app-side changes (not reproduced by this package alone)** | **1.34 s** | **1.47 s** | **0.77 s** |
-
-**Claim** ends when the create API returns. **Ready** measures from create to a
-successful authenticated health check. **Exec** is one test command round-trip
-after the sandbox is ready.
-
-The OpenHands rows are medians from warm-pool tests on EKS. DigitalOcean
-measured its shim in a separate environment. The 1.47 s Ready median comes
-from one combined EKS experiment that paired gateway preconnect with
-app-side optimizations, including the optional single init request. Those
-app-side changes are not part of this package, and this package alone has
-not reproduced that result; expect different numbers from gateway
-preconnect by itself.
 
 ## Sandbox Spec compatibility
 
